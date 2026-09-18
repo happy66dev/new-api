@@ -6801,7 +6801,7 @@
     "Weighted by request count": "Có trọng số theo số yêu cầu",
     "Welcome back!": "Chào mừng trở lại!",
     "Welcome to our New API...": "Chào mừng bạn đến với API mới của chúng tôi...",
-    "Well-Known URL": "URL đã biết",
+    "Well-Known URL": "URL Well-Known",
     "Well-Known URL must start with http:// or https://": "URL Well-Known phải bắt đầu bằng http:// hoặc https://",
     "What would you like to know?": "Bạn muốn biết gì?",
     "When a disable rule matches, disable the current key and retry with another enabled key.": "Khi khớp quy tắc vô hiệu hóa, vô hiệu hóa khóa hiện tại và thử lại bằng khóa đang bật khác.",
