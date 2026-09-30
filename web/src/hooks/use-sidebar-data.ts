@@ -259,6 +259,8 @@ export function useSidebarData(): SidebarData {
               url: '/system-settings/site',
               activeUrls: ['/system-settings'],
               icon: Settings,
+              // 系统设置仅超级管理员可见，避免普通管理员在侧边栏看到无权访问的入口喵。
+              requiredRole: ROLE.SUPER_ADMIN,
             },
             ...customTabs
               .filter((tab) => tab.category === 'admin')
