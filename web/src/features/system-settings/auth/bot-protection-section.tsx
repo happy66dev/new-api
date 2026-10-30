@@ -301,9 +301,21 @@ export function BotProtectionSection(props: BotProtectionSectionProps) {
   }, [form, props.defaultValues])
 
   const onSubmit = async (data: BotProtectionFormValues) => {
-    for (const key of SAVE_ORDER) {
-      const value = data[key]
-      if (value === props.defaultValues[key]) continue
+    const updates = Object.entries(data).filter(
+      ([key, value]) =>
+        value !== defaultValues[key as keyof BotProtectionFormValues]
+    )
+    const turnstileEnableUpdate = updates.find(
+      ([key, value]) => key === 'TurnstileCheckEnabled' && value === true
+    )
+    const orderedUpdates = turnstileEnableUpdate
+      ? [
+          ...updates.filter(([key]) => key !== 'TurnstileCheckEnabled'),
+          turnstileEnableUpdate,
+        ]
+      : updates
+
+    for (const [key, value] of orderedUpdates) {
       await updateOption.mutateAsync({ key, value: value ?? '' })
     }
   }
