@@ -66,14 +66,22 @@ test('switching accounts isolates config, messages and parameter toggles and pre
   saveParameterEnabled({ temperature: false })
 
   useAuthStore.getState().auth.setUser({ id: 1, username: 'A', role: 1 })
-  expect(loadConfig()).toEqual({ model: 'account-a-model' })
+  // reasoning_effort 是后加的字段，schema 会用默认值 'default' 补齐，所以期望对象要带上它喵。
+  expect(loadConfig()).toEqual({
+    model: 'account-a-model',
+    reasoning_effort: 'default',
+  })
   expect(loadMessages()).toEqual(messages)
   expect(loadParameterEnabled()).toEqual({ temperature: true })
 
   clearPlaygroundData()
   expect(loadMessages()).toBeNull()
   useAuthStore.getState().auth.setUser({ id: 2, username: 'B', role: 1 })
-  expect(loadConfig()).toEqual({ model: 'account-b-model' })
+  // 同理，账号 B 的配置读回来也会补上默认的 reasoning_effort 字段喵。
+  expect(loadConfig()).toEqual({
+    model: 'account-b-model',
+    reasoning_effort: 'default',
+  })
   expect(loadMessages()).toEqual([])
   expect(loadParameterEnabled()).toEqual({ temperature: false })
 })

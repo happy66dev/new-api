@@ -43,6 +43,8 @@ const defaults: ComponentProps<typeof OAuthSection>['defaultValues'] = {
   GitHubOAuthEnabled: false,
   GitHubClientId: '',
   GitHubClientSecret: '',
+  // GitHub API 令牌：用于调用 GitHub REST API 读取组织/成员信息，默认为空喵。
+  GitHubAPIToken: '',
   'discord.enabled': false,
   'discord.client_id': '',
   'discord.client_secret': '',

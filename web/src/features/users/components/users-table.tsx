@@ -31,10 +31,8 @@ import {
 } from '@/components/data-table'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
-import {
-  createServerError,
-  requireServerSuccess,
-} from '@/lib/server-error-message'
+// 只引入实际用到的错误包装函数，未使用的命名导入会触发 TS6133 报错喵。
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getGroups, getUsers, searchUsers } from '../api'
 import {

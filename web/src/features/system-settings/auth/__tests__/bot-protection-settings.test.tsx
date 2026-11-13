@@ -37,10 +37,45 @@ import { SettingsPageProvider } from '../../components/settings-page-context'
 import type { UpdateOptionRequest } from '../../types'
 import { BotProtectionSection } from '../bot-protection-section'
 
+// 机器人防护表单的全部字段默认值：新版表单把 hCaptcha / Cap / 难度等都纳入了 schema，
+// 少一个必填字段就会让 props.defaultValues 的类型检查失败，所以这里要补齐成完整对象喵。
 const defaults = {
+  // 当前生效的验证码提供商，默认使用 Cloudflare Turnstile 喵。
+  CaptchaType: 'turnstile' as const,
+  // Turnstile 是否启用，默认关闭喵。
   TurnstileCheckEnabled: false,
+  // Turnstile 站点公钥，默认为空表示尚未配置喵。
   TurnstileSiteKey: '',
+  // Turnstile 私钥，默认为空表示尚未配置喵。
   TurnstileSecretKey: '',
+  // hCaptcha 是否启用，默认关闭喵。
+  HCaptchaEnabled: false,
+  // hCaptcha 站点公钥，默认为空喵。
+  HCaptchaSiteKey: '',
+  // hCaptcha 私钥，默认为空喵。
+  HCaptchaSecretKey: '',
+  // Cap 自托管验证是否启用，默认关闭喵。
+  CapEnabled: false,
+  // Cap 服务端地址，默认为空喵。
+  CapServerURL: '',
+  // Cap 管理后台 API 密钥，默认为空喵。
+  CapAdminAPIKey: '',
+  // Cap 前端站点公钥，默认为空喵。
+  CapSiteKey: '',
+  // Cap 私钥，默认为空喵。
+  CapSecretKey: '',
+  // 签到场景专用 Cap 站点公钥，默认为空喵。
+  CapCheckinSiteKey: '',
+  // 签到场景专用 Cap 私钥，默认为空喵。
+  CapCheckinSecretKey: '',
+  // 登录验证码难度等级，取值 1~8，默认 4 表示中等难度喵。
+  LoginCaptchaDifficulty: 4,
+  // 签到验证码难度等级，取值 1~8，默认 4 表示中等难度喵。
+  CheckinCaptchaDifficulty: 4,
+  // 签到是否强制验证码，默认不强制喵。
+  ForceCheckinCaptcha: false,
+  // 兑换码是否强制验证码，默认不强制喵。
+  ForceRedemptionCaptcha: false,
 }
 
 let testI18n: i18n
@@ -94,11 +129,15 @@ describe('Bot Protection settings saves', () => {
     })
     const user = userEvent.setup()
     await renderSettings()
+    // 表单同时存在 Turnstile / hCaptcha / Cap 三组同名标签，必须用占位符精确定位到 Turnstile 那两个输入框喵。
     await user.type(
-      screen.getByRole('textbox', { name: 'Site Key' }),
+      screen.getByPlaceholderText('Your Turnstile site key'),
       'site-key'
     )
-    await user.type(screen.getByLabelText('Secret Key'), 'secret-key')
+    await user.type(
+      screen.getByPlaceholderText('Your Turnstile secret key'),
+      'secret-key'
+    )
     await user.click(screen.getByRole('switch', { name: 'Enable Turnstile' }))
     await user.click(screen.getByRole('button', { name: 'Save Changes' }))
 

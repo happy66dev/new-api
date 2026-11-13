@@ -244,27 +244,6 @@ type BotProtectionSectionProps = {
   defaultValues: BotProtectionFormValues
 }
 
-const SAVE_ORDER: Array<keyof BotProtectionFormValues> = [
-  'TurnstileSiteKey',
-  'TurnstileSecretKey',
-  'HCaptchaSiteKey',
-  'HCaptchaSecretKey',
-  'CapServerURL',
-  'CapAdminAPIKey',
-  'CapSiteKey',
-  'CapSecretKey',
-  'CapCheckinSiteKey',
-  'CapCheckinSecretKey',
-  'LoginCaptchaDifficulty',
-  'CheckinCaptchaDifficulty',
-  'TurnstileCheckEnabled',
-  'HCaptchaEnabled',
-  'CapEnabled',
-  'CaptchaType',
-  'ForceCheckinCaptcha',
-  'ForceRedemptionCaptcha',
-]
-
 // Password input that hides the "***" sentinel emitted by the server for
 // already-configured secrets. Displays an empty field with an explanatory
 // placeholder instead; the sentinel stays in React state so validation and
@@ -301,13 +280,16 @@ export function BotProtectionSection(props: BotProtectionSectionProps) {
   }, [form, props.defaultValues])
 
   const onSubmit = async (data: BotProtectionFormValues) => {
+    // 只提交发生变更的字段，减少无谓的 option 写入喵。
     const updates = Object.entries(data).filter(
       ([key, value]) =>
-        value !== defaultValues[key as keyof BotProtectionFormValues]
+        value !== props.defaultValues[key as keyof BotProtectionFormValues]
     )
+    // 启用 Turnstile 必须排在写入 site/secret key 之后，否则后端会因 key 为空拒绝启用喵。
     const turnstileEnableUpdate = updates.find(
       ([key, value]) => key === 'TurnstileCheckEnabled' && value === true
     )
+    // 把"启用 Turnstile"这一项挪到队尾，其余字段保持原有顺序喵。
     const orderedUpdates = turnstileEnableUpdate
       ? [
           ...updates.filter(([key]) => key !== 'TurnstileCheckEnabled'),

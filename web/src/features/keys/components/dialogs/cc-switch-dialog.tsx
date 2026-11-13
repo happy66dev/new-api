@@ -194,15 +194,16 @@ export function CCSwitchDialog(props: Props) {
             value={name}
             onChange={(event) => setName(event.target.value)}
             placeholder={currentConfig.defaultName}
-            emptyText=''
-            allowCustomValue={true}
           />
         </div>
 
         {currentConfig.modelFields.map((field) => (
           <div key={field.key} className='space-y-2'>
-            <Label htmlFor={`cc-switch-${field.key}`} required={field.required}>
+            <Label htmlFor={`cc-switch-${field.key}`}>
               {t(field.labelKey)}
+              {field.required && (
+                <span className='text-destructive ml-0.5'>*</span>
+              )}
             </Label>
             <Combobox
               id={`cc-switch-${field.key}`}

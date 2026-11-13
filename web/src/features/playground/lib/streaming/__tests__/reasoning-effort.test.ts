@@ -18,6 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { beforeEach, describe, expect, test } from 'vitest'
 
+import { useAuthStore } from '@/stores/auth-store'
+
 import {
   DEFAULT_CONFIG,
   DEFAULT_PARAMETER_ENABLED,
@@ -27,8 +29,23 @@ import { getInitialPlaygroundConfig } from '../../state/playground-state-utils'
 import { saveConfig } from '../../storage/storage'
 import { buildChatCompletionPayload } from '../payload-builder'
 
+// 当前登录用户的 ID，本地存储已按用户隔离，读写都必须带同一个用户喵。
+const CURRENT_TEST_USER_ID = 1
+
+// 存储版本号，需要与 storage-schema 里的 STORAGE_VERSION 保持一致喵。
+const STORAGE_ENVELOPE_VERSION = 1
+
 describe('reasoning effort configuration and requests', () => {
-  beforeEach(() => localStorage.clear())
+  beforeEach(() => {
+    localStorage.clear()
+    // 喵~防御：Playground 存储已按用户隔离，没有登录用户时读写都会被丢弃，所以先造一个登录态喵。
+    useAuthStore.getState().auth.reset()
+    useAuthStore.getState().auth.setUser({
+      id: CURRENT_TEST_USER_ID,
+      username: 'effort-tester',
+      role: 1,
+    })
+  })
 
   test.each(['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const)(
     'persists %s and sends it explicitly for streaming and non-streaming requests',
@@ -51,9 +68,13 @@ describe('reasoning effort configuration and requests', () => {
   test.each([undefined, null, 'unsupported', 3, {}])(
     'falls back for old or invalid saved effort %j without losing the model',
     (effort) => {
+      // 直接写原始存档时必须带上用户后缀，否则会被当成 legacy 共享数据清掉喵。
       localStorage.setItem(
-        STORAGE_KEYS.CONFIG,
-        JSON.stringify({ model: 'saved-model', reasoning_effort: effort })
+        `${STORAGE_KEYS.CONFIG}:${CURRENT_TEST_USER_ID}`,
+        JSON.stringify({
+          version: STORAGE_ENVELOPE_VERSION,
+          data: { model: 'saved-model', reasoning_effort: effort },
+        })
       )
       const config = getInitialPlaygroundConfig()
       expect(config.model).toBe('saved-model')

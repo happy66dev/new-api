@@ -231,9 +231,13 @@ describe('overview setup guide', () => {
     keyLookupError = new Error('Key lookup unavailable')
     await renderOverview()
 
-    expect(
-      await screen.findByRole('button', { name: 'Hide setup guide' })
-    ).toBeVisible()
+    // 卡片有 framer-motion 入场动画，全量并发跑测试时动画回调可能晚于查询时刻，
+    // 所以要等"可见"而不是只在元素刚出现时就断言，否则会偶发失败喵。
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Hide setup guide' })
+      ).toBeVisible()
+    )
     expect(
       screen.queryByRole('button', { name: 'Setup guide' })
     ).not.toBeInTheDocument()
