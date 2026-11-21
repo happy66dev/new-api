@@ -20,6 +20,7 @@ import { ChannelAffinitySection } from '../general/channel-affinity'
 import { IoNetDeploymentSettingsSection } from '../integrations/ionet-deployment-settings-section'
 import type { ModelSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
+import { VirtualModelSection } from '../virtual-models/virtual-model-section'
 import { ClaudeSettingsCard } from './claude-settings-card'
 import { GeminiSettingsCard } from './gemini-settings-card'
 import { GlobalSettingsCard } from './global-settings-card'
@@ -174,6 +175,18 @@ const MODELS_SECTIONS = [
             settings['channel_affinity_setting.default_ttl_seconds'],
           'channel_affinity_setting.rules':
             settings['channel_affinity_setting.rules'],
+        }}
+      />
+    ),
+  },
+  {
+    id: 'virtual-models',
+    titleKey: 'Virtual Models',
+    build: (settings: ModelSettings) => (
+      <VirtualModelSection
+        defaultValues={{
+          VirtualModelRetryMinIntervalSeconds:
+            settings.VirtualModelRetryMinIntervalSeconds,
         }}
       />
     ),

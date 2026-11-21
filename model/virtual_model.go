@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -384,6 +385,46 @@ func VirtualModelFunctionEnabled() bool {
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 	return common.OptionMap["VirtualModelEnabled"] == "true"
+}
+
+// VirtualModelRetryMinIntervalSecondsOptionKey 是「虚拟模型失败重试最低间隔」的系统设置键，单位：秒喵。
+const VirtualModelRetryMinIntervalSecondsOptionKey = "VirtualModelRetryMinIntervalSeconds"
+
+// DefaultVirtualModelRetryMinIntervalSeconds 是最低重试间隔默认值，单位：秒喵。
+// 默认 1 秒与历史指数退避口径一致，升级后行为不突变喵。
+const DefaultVirtualModelRetryMinIntervalSeconds = 1
+
+// MaxVirtualModelRetryMinIntervalSeconds 是最低重试间隔允许的上界，单位：秒喵。
+// 上界与单次退避硬顶一致，避免管理员把每次重试都拖到硬顶导致请求预算被等待吃光喵。
+const MaxVirtualModelRetryMinIntervalSeconds = 30
+
+// VirtualModelRetryMinIntervalSeconds 读取管理员配置的失败重试最低间隔秒数喵。
+// 未配置、非法或超出 1~30 秒范围时回退默认 1 秒，保证退避永远从可用值起步喵。
+func VirtualModelRetryMinIntervalSeconds() int {
+	common.OptionMapRWMutex.RLock()
+	rawValue := strings.TrimSpace(common.OptionMap[VirtualModelRetryMinIntervalSecondsOptionKey])
+	common.OptionMapRWMutex.RUnlock()
+	// 喵~防御：空值、非整数、负数与超出上界的配置一律回退默认，避免退避计算出零或负等待喵。
+	if validationError := ValidateVirtualModelRetryMinIntervalSeconds(rawValue); validationError != nil {
+		return DefaultVirtualModelRetryMinIntervalSeconds
+	}
+	configuredSeconds, _ := strconv.Atoi(rawValue)
+	return configuredSeconds
+}
+
+// ValidateVirtualModelRetryMinIntervalSeconds 校验管理端写入的最低重试间隔秒数喵。
+// 只接受 1~30 之间的整数，零会让退避退化成无等待的忙重试，过大则拖垮请求预算喵。
+func ValidateVirtualModelRetryMinIntervalSeconds(value string) error {
+	configuredSeconds, parseError := strconv.Atoi(strings.TrimSpace(value))
+	// 喵~防御：非整数文本直接拒绝，避免把 "1s" 这类含单位输入静默解析成零喵。
+	if parseError != nil {
+		return fmt.Errorf("virtual model retry minimum interval must be an integer between %d and %d seconds", DefaultVirtualModelRetryMinIntervalSeconds, MaxVirtualModelRetryMinIntervalSeconds)
+	}
+	// 喵~防御：越界值拒绝，保证运行时退避始终落在安全区间喵。
+	if configuredSeconds < DefaultVirtualModelRetryMinIntervalSeconds || configuredSeconds > MaxVirtualModelRetryMinIntervalSeconds {
+		return fmt.Errorf("virtual model retry minimum interval must be between %d and %d seconds", DefaultVirtualModelRetryMinIntervalSeconds, MaxVirtualModelRetryMinIntervalSeconds)
+	}
+	return nil
 }
 
 // ValidateVirtualModelConfiguration 校验保存前的模型配置和系统硬上限喵。

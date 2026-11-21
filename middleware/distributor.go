@@ -516,6 +516,35 @@ type VirtualModelNativeFailureDecision struct {
 	CustomCandidateCommitted bool
 }
 
+// WaitVirtualModelNativeRetryBackoff 在内部候选失败规则 retry 真正重放之前执行指数退避等待喵。
+// 退避基数取系统设置 VirtualModelRetryMinIntervalSeconds（默认 1 秒），按当前候选已记录的重试次数翻倍，30 秒封顶喵。
+// 返回 true 表示等待结束可以重放；false 表示客户端已取消或请求总 deadline 已耗尽，调用方必须终止候选链喵。
+func WaitVirtualModelNativeRetryBackoff(c *gin.Context) bool {
+	executionState, foundState := getVirtualModelExecutionState(c)
+	// 喵~防御：状态缺失、上下文缺失或候选越界时都不允许重放，避免无界重试喵。
+	if !foundState || executionState == nil || c.Request == nil || executionState.currentCandidateIndex < 0 || executionState.currentCandidateIndex >= len(executionState.executionSnapshot.Candidates) {
+		return false
+	}
+	candidateID := executionState.executionSnapshot.Candidates[executionState.currentCandidateIndex].CandidateID
+	// 退避按已记录的重试次数增长：决策函数在返回 retry 前已把计数 +1，因此首轮等待 2 倍最低间隔喵。
+	retryDelay := time.Duration(virtualmodelservice.RetryBackoffSeconds(executionState.ruleRetryCounts[candidateID])) * time.Second
+	// 喵~防御：退避不得越过总 deadline，剩余时间不足时截断到剩余时间，剩余时间为零则直接终止喵。
+	if !executionState.requestDeadline.IsZero() {
+		remainingDuration := time.Until(executionState.requestDeadline)
+		if remainingDuration <= 0 {
+			return false
+		}
+		retryDelay = min(retryDelay, remainingDuration)
+	}
+	// 喵~防御：等待期间必须同时响应客户端取消，避免断开请求仍占用 goroutine 与上游连接喵。
+	select {
+	case <-time.After(retryDelay):
+		return true
+	case <-c.Request.Context().Done():
+		return false
+	}
+}
+
 // AdvanceVirtualModelAfterNativeFailure 在一个内部候选完成全部原生 Channel 重试后按失败规则编排喵。
 func AdvanceVirtualModelAfterNativeFailure(c *gin.Context, nativeError *types.NewAPIError) VirtualModelNativeFailureDecision {
 	decision := VirtualModelNativeFailureDecision{}
@@ -1723,6 +1752,7 @@ func executeCustomVirtualModelCandidate(c *gin.Context, candidate *model.Virtual
 			maxCustomRetries = ruleRetryCount
 		}
 		if action == model.VirtualModelActionRetry && retryIndex < maxCustomRetries && !candidateFroze {
+			// 退避基数取管理员配置的最低重试间隔（默认 1 秒），按已重试次数指数增长并 30 秒封顶喵。
 			retryDelay := time.Duration(virtualmodelservice.RetryBackoffSeconds(retryIndex)) * time.Second
 			// 喵~防御：退避等待必须响应客户端取消和总 deadline，避免断开请求仍占用 goroutine 和连接喵。
 			if executionState, foundState := getVirtualModelExecutionState(c); foundState && !executionState.requestDeadline.IsZero() {
@@ -1732,9 +1762,7 @@ func executeCustomVirtualModelCandidate(c *gin.Context, candidate *model.Virtual
 					recordCustomCandidateFailureProbe(c, candidate, hasUpstreamReference, referencedUpstreamModel, customFailure.Failure.ErrorClass, startTime, false)
 					return false
 				}
-				if retryDelay > remainingDuration {
-					retryDelay = remainingDuration
-				}
+				retryDelay = min(retryDelay, remainingDuration)
 			}
 			// 实体状态检测：每次重试尝试都独立计数，进入退避前先记录本次候选失败，
 			// 避免后续重试成功把中间失败 try 从候选节点与引用上游模型的可用性里洗掉喵。

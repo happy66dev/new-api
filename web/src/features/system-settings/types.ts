@@ -315,6 +315,8 @@ export type ModelSettings = {
   GroupDefaultModel: string
   GroupRetryTimes: string
   RetryTimes: number
+  /** 虚拟模型失败重试的最低等待间隔，单位：秒喵。 */
+  VirtualModelRetryMinIntervalSeconds: number
   ChannelDisableThreshold: string
   AutomaticDisableChannelEnabled: boolean
   AutomaticEnableChannelEnabled: boolean

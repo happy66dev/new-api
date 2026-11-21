@@ -1,11 +1,13 @@
 package middleware
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -123,6 +125,50 @@ func TestAdvanceVirtualModelAfterNativeFailureSafeGuards(t *testing.T) {
 	passthroughDecision := AdvanceVirtualModelAfterNativeFailure(newNativeFailureTestContext(newNativeFailureTestState(passthroughRules)), newNativeFailureTestError())
 	require.False(t, passthroughDecision.RetryCurrentCandidate)
 	require.False(t, passthroughDecision.NextCandidateActivated)
+}
+
+// TestWaitVirtualModelNativeRetryBackoffGuard 验证内部候选原生重试的退避等待守卫喵。
+// empty 语义：状态缺失、候选越界、deadline 已耗尽或客户端已取消时不得等待，必须立即返回 false 终止候选链喵。
+func TestWaitVirtualModelNativeRetryBackoffGuard(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	// 上下文为空、执行状态缺失时不允许重放喵。
+	require.False(t, WaitVirtualModelNativeRetryBackoff(nil))
+	// 状态存在但候选索引未激活时不允许重放，避免越界读取重试计数喵。
+	inactiveState := newNativeFailureTestState(nil)
+	inactiveState.currentCandidateIndex = -1
+	require.False(t, WaitVirtualModelNativeRetryBackoff(newNativeFailureTestContext(inactiveState)))
+
+	// 总 deadline 已耗尽时立即返回 false，不进入任何等待喵。
+	expiredState := newNativeFailureTestState(nil)
+	expiredState.requestDeadline = time.Now().Add(-time.Second)
+	require.False(t, WaitVirtualModelNativeRetryBackoff(newNativeFailureTestContext(expiredState)))
+
+	// 客户端已取消时立即返回 false，避免断开请求仍占用 goroutine 喵。
+	cancelledState := newNativeFailureTestState(nil)
+	cancelledState.requestDeadline = time.Now().Add(time.Minute)
+	cancelledCtx := newNativeFailureTestContext(cancelledState)
+	cancelRequest, cancelFunc := context.WithCancel(cancelledCtx.Request.Context())
+	cancelFunc()
+	cancelledCtx.Request = cancelledCtx.Request.WithContext(cancelRequest)
+	require.False(t, WaitVirtualModelNativeRetryBackoff(cancelledCtx))
+}
+
+// TestWaitVirtualModelNativeRetryBackoffWaitsConfiguredMinimum 验证退避等待真实生效且不早于配置下限喵。
+// 把最低间隔配置为 1 秒的下界，等待结束后仍需证明实际耗时覆盖了这段退避喵。
+func TestWaitVirtualModelNativeRetryBackoffWaitsConfiguredMinimum(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// 本包没有 TestMain，选项表默认是 nil，先建一张只含本键的临时表喵。
+	previousOptionMap := common.OptionMap
+	common.OptionMap = map[string]string{model.VirtualModelRetryMinIntervalSecondsOptionKey: "1"}
+	t.Cleanup(func() { common.OptionMap = previousOptionMap })
+
+	retryState := newNativeFailureTestState(nil)
+	retryState.requestDeadline = time.Now().Add(30 * time.Second)
+	// 首次重试（计数 0）的退避就是最低间隔 1 秒喵。
+	startedAt := time.Now()
+	require.True(t, WaitVirtualModelNativeRetryBackoff(newNativeFailureTestContext(retryState)))
+	require.GreaterOrEqual(t, time.Since(startedAt), time.Second)
 }
 
 // TestResolveActivatedCandidateDecisionKeepsNormalCandidateNative 验证普通内部候选(非 user/)维持原生 relay 切换语义喵。

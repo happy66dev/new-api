@@ -470,17 +470,23 @@ func clampFreezeSeconds(freezeSeconds int, maximumFreezeSeconds int) int {
 }
 
 // RetryBackoffSeconds 计算候选重试前的指数退避秒数喵。
+// 语义：第 n 次重试等待 base×2^n 秒，base 为管理员配置的「最低重试间隔」（默认 1 秒）喵。
+// 即 base=1 时为 1、2、4、8、16、30…；base=3 时为 3、6、12、24、30…，保证任何配置下首次重试都不早于最低间隔喵。
 func RetryBackoffSeconds(retryIndex int) int {
 	// 喵~防御：负数重试序号回退到首次重试，避免位移或指数计算异常喵。
 	if retryIndex < 0 {
 		retryIndex = 0
 	}
-	// 主人注意：指数退避会快速增长，因此固定上限 30 秒避免单候选长期占用请求预算喵。
+	// 最低重试间隔由管理员在系统设置里配置，非法值已在读取处回退默认 1 秒喵。
+	minimumIntervalSeconds := model.VirtualModelRetryMinIntervalSeconds()
+	// 主人注意：指数退避会快速增长，因此固定上限 30 秒（同时是最低间隔上界）避免单候选长期占用请求预算喵。
 	const maximumRetryBackoffSeconds = 30
+	// 喵~防御：位移指数超过上限量级时直接返回硬顶，避免 1<<retryIndex 溢出喵。
 	if retryIndex >= 5 {
 		return maximumRetryBackoffSeconds
 	}
-	backoffSeconds := 1 << retryIndex
+	// 退避倍数按 2 的 retryIndex 次方增长喵。
+	backoffSeconds := minimumIntervalSeconds << retryIndex
 	if backoffSeconds > maximumRetryBackoffSeconds {
 		return maximumRetryBackoffSeconds
 	}

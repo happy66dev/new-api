@@ -426,10 +426,16 @@ candidateRelayLoop:
 			// 喵~防御：只有内部候选完成全部原生 Channel 重试且尚未提交任何响应时，才允许虚拟层编排后备候选喵。
 			nativeFailureDecision := middleware.AdvanceVirtualModelAfterNativeFailure(c, newAPIError)
 			if nativeFailureDecision.RetryCurrentCandidate {
+				// 失败规则要求重试当前内部候选：按系统设置的最低重试间隔做指数退避等待，
+				// 客户端取消或总 deadline 耗尽时不再重放，保留本次上游错误直接终结候选链喵。
+				if !middleware.WaitVirtualModelNativeRetryBackoff(c) {
+					break candidateRelayLoop
+				}
 				// 失败 try 也要计入模型可用性：规则 retry 会复用当前 RelayInfo 并继续循环，
 				// 不在这里补记就会让「最终成功」把之前的失败洗成 100% 喵。
+				// 退避失败的分支会在循环出口统一补记样本，因此这里只处理真正要重放的那一次喵。
 				recordVirtualModelCandidateAttemptFailureSample(relayInfo)
-				// 失败规则要求重试当前内部候选：清除本次错误并回到候选循环顶部重新走原生分发，不切换候选喵。
+				// 退避结束：清除本次错误并回到候选循环顶部重新走原生分发，不切换候选喵。
 				relayInfo.LastError = nil
 				newAPIError = nil
 				continue candidateRelayLoop

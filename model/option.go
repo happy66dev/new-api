@@ -189,6 +189,8 @@ func InitOptionMap() {
 	common.OptionMap["MaxTokenAutoGroups"] = strconv.Itoa(setting.GetMaxTokenAutoGroups())
 	// 虚拟模型执行总开关默认开启，自用部署无需额外配置即可调用虚拟模型喵。
 	common.OptionMap["VirtualModelEnabled"] = "true"
+	// 虚拟模型失败重试最低间隔默认 1 秒，与历史指数退避起点一致，升级后不会突变喵。
+	common.OptionMap[VirtualModelRetryMinIntervalSecondsOptionKey] = strconv.Itoa(DefaultVirtualModelRetryMinIntervalSeconds)
 	// 用户上游模型总开关与共享开关默认开启，保证升级后既有自建/共享功能不回归喵。
 	common.OptionMap[UserUpstreamEnabledKey] = "true"
 	common.OptionMap[UserUpstreamSharingEnabledKey] = "true"
@@ -330,6 +332,10 @@ func validateOptionValue(key string, value string) error {
 		if err != nil || limit < 1 || limit > 1000 {
 			return errors.New("SupportMessageLimit must be between 1 and 1000")
 		}
+	}
+	// 虚拟模型失败重试最低间隔只接受 1~30 秒整数，非法值会让退避退化成忙重试或拖垮请求预算喵。
+	if key == VirtualModelRetryMinIntervalSecondsOptionKey {
+		return ValidateVirtualModelRetryMinIntervalSeconds(value)
 	}
 	if key == "EmailVerificationTemplate" {
 		return common.ValidateEmailVerificationTemplate(value)

@@ -715,7 +715,7 @@ func virtualModelUpstreamRetryDelay(c *gin.Context) (time.Duration, bool) {
 		return 0, false
 	}
 	candidateID := executionState.executionSnapshot.Candidates[executionState.currentCandidateIndex].CandidateID
-	// 退避按已记录的重试次数增长；helper 返回 retry 前已递增计数，故首轮等待 2 秒喵。
+	// 退避按已记录的重试次数增长；helper 返回 retry 前已递增计数，故首轮等待 2 倍最低间隔喵。
 	retryDelay := time.Duration(virtualmodelservice.RetryBackoffSeconds(executionState.ruleRetryCounts[candidateID])) * time.Second
 	// 喵~防御：退避不得越过总 deadline，剩余时间不足时截断到剩余时间喵。
 	if !executionState.requestDeadline.IsZero() {
@@ -723,9 +723,7 @@ func virtualModelUpstreamRetryDelay(c *gin.Context) (time.Duration, bool) {
 		if remainingDuration <= 0 {
 			return 0, false
 		}
-		if retryDelay > remainingDuration {
-			retryDelay = remainingDuration
-		}
+		retryDelay = min(retryDelay, remainingDuration)
 	}
 	return retryDelay, true
 }

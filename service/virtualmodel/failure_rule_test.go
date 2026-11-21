@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	relaykitypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/glebarez/sqlite"
@@ -181,7 +182,7 @@ func TestParseRetryAfterSeconds(t *testing.T) {
 
 // TestRetryBackoffSeconds 验证指数退避、负值处理与最大等待上限喵。
 func TestRetryBackoffSeconds(t *testing.T) {
-	// 定义首次、后续、负数和过大重试序号的预期退避时间喵。
+	// 默认最低重试间隔为 1 秒：退避序列应为 1、2、4、8、16、30… 喵。
 	testCases := []struct {
 		retryIndex      int
 		expectedSeconds int
@@ -198,6 +199,40 @@ func TestRetryBackoffSeconds(t *testing.T) {
 		if actualSeconds := RetryBackoffSeconds(testCase.retryIndex); actualSeconds != testCase.expectedSeconds {
 			t.Fatalf("RetryBackoffSeconds(%d) = %d, want %d", testCase.retryIndex, actualSeconds, testCase.expectedSeconds)
 		}
+	}
+}
+
+// TestRetryBackoffSecondsFollowsConfiguredMinimum 验证管理员配置的最低重试间隔会按倍数放大退避喵。
+// 语义：第 n 次重试等待 base×2^n 秒，任何配置下首次重试都不早于最低间隔，且始终 30 秒封顶喵。
+func TestRetryBackoffSecondsFollowsConfiguredMinimum(t *testing.T) {
+	// 覆盖选项表：最低间隔 3 秒时退避序列为 3、6、12、24、30 喵。
+	// 本包没有 TestMain，选项表默认是 nil，必须先建一张只含本键的临时表再断言喵。
+	previousOptionMap := common.OptionMap
+	common.OptionMap = map[string]string{model.VirtualModelRetryMinIntervalSecondsOptionKey: "3"}
+	t.Cleanup(func() { common.OptionMap = previousOptionMap })
+	require.Equal(t, 3, RetryBackoffSeconds(0))
+	require.Equal(t, 6, RetryBackoffSeconds(1))
+	require.Equal(t, 12, RetryBackoffSeconds(2))
+	require.Equal(t, 24, RetryBackoffSeconds(3))
+	// 32 秒超过硬顶，必须夹紧为 30 秒喵。
+	require.Equal(t, 30, RetryBackoffSeconds(4))
+	require.Equal(t, 30, RetryBackoffSeconds(9))
+
+	// 非法配置（越界、非整数、空值）必须回退默认 1 秒，避免退避变成忙重试或零等待喵。
+	for _, invalidValue := range []string{"0", "-1", "31", "1s", ""} {
+		common.OptionMap[model.VirtualModelRetryMinIntervalSecondsOptionKey] = invalidValue
+		require.Equal(t, 1, RetryBackoffSeconds(0), "invalid minimum interval %q should fall back to 1s", invalidValue)
+	}
+}
+
+// TestValidateVirtualModelRetryMinIntervalSeconds 验证最低重试间隔设置项的取值边界喵。
+func TestValidateVirtualModelRetryMinIntervalSeconds(t *testing.T) {
+	// 合法区间 1~30 秒必须允许保存喵。
+	require.NoError(t, model.ValidateVirtualModelRetryMinIntervalSeconds("1"))
+	require.NoError(t, model.ValidateVirtualModelRetryMinIntervalSeconds("30"))
+	// 零、负数、越界与非整数都必须拒绝，否则退避会退化成无等待或被无限拉长喵。
+	for _, invalidValue := range []string{"", "0", "-3", "31", "1.5", "1s"} {
+		require.Error(t, model.ValidateVirtualModelRetryMinIntervalSeconds(invalidValue), "value %q should be rejected", invalidValue)
 	}
 }
 
