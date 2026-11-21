@@ -1018,15 +1018,19 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	// rpm/tpm 改为逐行取数：anthropic 语义的缓存读 token 不在 prompt_tokens 里，需要读 other 才能补进 TPM 喵。
 	// COALESCE 保证老库中 other 为 NULL 时也能安全扫进字符串喵。
 	rpmTpmQuery := LOG_DB.Table("logs").Select("prompt_tokens, completion_tokens, COALESCE(other, '') AS other")
+	// quotaLogTypes 是「用量」统计口径下应当求和额度的日志类型集合，单位：日志类型枚举喵。
+	// 原因喵：充值(1)、管理(3)、系统(4)、错误(5)、退款(6)、登录(7) 这些行也带 quota，但它们不是模型用量，
+	// 若一并求和会让「用量」徽章把充值与退款算进去；这里只保留消费(2) 与虚拟模型(9)，新增用量型日志必须显式加进来喵。
+	quotaLogTypes := []int{LogTypeConsume, LogTypeVirtualModel}
 
 	// quota 求和维持原口径：普通用户「全部」范围 = 自己的消费日志 + 别人调用自己共享模型的消费日志（user-shared 分组、type=8）取并集喵。
 	if len(sharedModelNames) > 0 {
-		// 喵~防御：type 条件内嵌进 OR 表达式，避免外层的 type=消费 误杀共享被调日志喵。
+		// 喵~防御：type 条件内嵌进 OR 表达式，避免外层的 type 集合条件误杀共享被调日志喵。
 		if logType == LogTypeUnknown {
-			// 「全部」类型：自己的任意类型调用与共享被调日志取并集，与 GetUserLogs 列表口径一致喵。
-			scopeCondition := "(username = ?) OR (model_name IN ? AND " + logGroupCol + " = ? AND type = ?)"
+			// 「全部」类型：自己的用量类日志（消费 + 虚拟模型）与共享被调日志取并集，与 GetUserLogs 列表口径一致喵。
+			scopeCondition := "(username = ? AND type IN ?) OR (model_name IN ? AND " + logGroupCol + " = ? AND type = ?)"
 			// 仅对 quota 子查询应用共享并集范围；rpm/tpm 的范围见下方独立构建喵。
-			quotaQuery = quotaQuery.Where(scopeCondition, username, sharedModelNames, constant.GroupUserShared, LogTypeCustomUpstream)
+			quotaQuery = quotaQuery.Where(scopeCondition, username, quotaLogTypes, sharedModelNames, constant.GroupUserShared, LogTypeCustomUpstream)
 		} else {
 			// 指定类型：自己的该类型调用 + 共享被调日志（恒为 type=8），与 GetUserLogs 列表口径一致喵。
 			scopeCondition := "(username = ? AND type = ?) OR (model_name IN ? AND " + logGroupCol + " = ? AND type = ?)"
@@ -1037,6 +1041,10 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 		// 其余范围（管理员全量 / 仅自己）：quota 按用户名过滤喵。
 		if quotaQuery, err = applyExplicitLogTextFilter(quotaQuery, "username", username); err != nil {
 			return stat, err
+		}
+		// 喵~防御：「全部类型」(0) 不是真实类型，不能直接当 type=0 查询，否则用量恒为 0；改为查询用量类型集合喵。
+		if logType == LogTypeUnknown {
+			quotaQuery = quotaQuery.Where("type IN ?", quotaLogTypes)
 		}
 	}
 
@@ -1070,9 +1078,12 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 		rpmTpmQuery = rpmTpmQuery.Where(logGroupCol+" = ?", group)
 	}
 
-	// quota 求和：非共享范围统一限定普通消费日志（type=2），与原逻辑一致，不含虚拟模型 type=9 喵。
+	// quota 求和：非共享范围的「全部类型」已在上面按 quotaLogTypes 限定；这里只处理指定类型的分支喵。
 	if len(sharedModelNames) == 0 {
-		quotaQuery = quotaQuery.Where("type = ?", LogTypeConsume)
+		// 喵~防御：指定类型时按该类型求和，虚拟模型(9) 也必须能统计到，不能再写死 type=2 喵。
+		if logType != LogTypeUnknown {
+			quotaQuery = quotaQuery.Where("type = ?", logType)
+		}
 	}
 
 	// rpm/tpm 口径（与看板 model/usedata.go 的 user//virtual/ 前缀判据一致）：只反映 new-api 内部模型的实时吞吐喵。

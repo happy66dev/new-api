@@ -99,3 +99,39 @@ func TestSumUsedQuotaTpmIncludesAnthropicCacheRead(t *testing.T) {
 	// quota 口径不受 TPM 缓存补算影响喵。
 	assert.Equal(t, 350, stat.Quota)
 }
+
+// TestSumUsedQuotaCountsVirtualModelUsage 验证「用量」统计把虚拟模型(type=9)的额度算进来喵。
+// 覆盖三种前端筛选姿势：全部类型(0)、指定消费类型(2)、指定虚拟模型类型(9)喵。
+func TestSumUsedQuotaCountsVirtualModelUsage(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, LOG_DB.Exec("DELETE FROM logs").Error)
+
+	// 当前时间，落在 rpm/tpm 的最近 60 秒窗口内喵。
+	now := time.Now().Unix()
+
+	// 普通消费日志(type=2)：额度 100，属于用量喵。
+	require.NoError(t, LOG_DB.Create(&Log{Username: "me", Type: LogTypeConsume, ModelName: "gpt-4o", PromptTokens: 10, CompletionTokens: 20, Quota: 100, CreatedAt: now}).Error)
+	// 虚拟模型内部候选日志(type=9，真实模型名无前缀)：额度 50，也属于用量喵。
+	require.NoError(t, LOG_DB.Create(&Log{Username: "me", Type: LogTypeVirtualModel, ModelName: "gpt-4o-mini", PromptTokens: 5, CompletionTokens: 10, Quota: 50, CreatedAt: now}).Error)
+	// 虚拟模型自定义候选日志(type=9，virtual/ 前缀)：额度 70，同样属于用量喵。
+	require.NoError(t, LOG_DB.Create(&Log{Username: "me", Type: LogTypeVirtualModel, ModelName: "virtual/my-vm", PromptTokens: 100, CompletionTokens: 100, Quota: 70, CreatedAt: now}).Error)
+	// 充值日志(type=1)：额度 5000，带额度但不是模型用量，必须排除喵。
+	require.NoError(t, LOG_DB.Create(&Log{Username: "me", Type: LogTypeTopup, ModelName: "", Quota: 5000, CreatedAt: now}).Error)
+	// 退款日志(type=6)：额度 -30，带额度但不是模型用量，必须排除喵。
+	require.NoError(t, LOG_DB.Create(&Log{Username: "me", Type: LogTypeRefund, ModelName: "gpt-4o", Quota: -30, CreatedAt: now}).Error)
+
+	// 「全部类型」(0)：用量 = 普通消费 100 + 两条虚拟模型 50 + 70 = 220，不包含充值 5000 与退款 -30 喵。
+	statAll, err := SumUsedQuota(LogTypeUnknown, 0, 0, "", "me", "", 0, "")
+	require.NoError(t, err)
+	assert.Equal(t, 220, statAll.Quota)
+
+	// 指定消费类型(2)：只统计普通消费 100 喵。
+	statConsume, err := SumUsedQuota(LogTypeConsume, 0, 0, "", "me", "", 0, "")
+	require.NoError(t, err)
+	assert.Equal(t, 100, statConsume.Quota)
+
+	// 指定虚拟模型类型(9)：只统计两条虚拟模型日志 50 + 70 = 120，修复前这里恒为 0 喵。
+	statVirtual, err := SumUsedQuota(LogTypeVirtualModel, 0, 0, "", "me", "", 0, "")
+	require.NoError(t, err)
+	assert.Equal(t, 120, statVirtual.Quota)
+}
