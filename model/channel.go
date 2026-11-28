@@ -799,6 +799,38 @@ func hasEnabledMultiKey(keys []string, statusList map[int]int) bool {
 	return false
 }
 
+// MarkChannelKeyDisabled 在缓存模式下就地登记「某个 key 已被自动禁用」。
+// 缓存里的 *Channel 是所有并发请求共享的指针，因此必须在 channelStatusLock 与
+// 每个渠道的轮询锁之内改动 ChannelInfo，否则 relay 热路径上的无锁写会与
+// GetNextEnabledKey 的读并发，触发 recover 不到的
+// "fatal error: concurrent map read and map write"。持久化仍由 UpdateChannelStatus 负责。
+// 非缓存模式下渠道对象是按请求新读的独立副本，无需处理。
+func MarkChannelKeyDisabled(channel *Channel, key string, status int) {
+	if channel == nil || key == "" {
+		return
+	}
+	// 与 UpdateChannelStatus 保持同一把锁序：先全局状态锁，再按渠道轮询锁，
+	// 避免两个写者在同一 ChannelInfo 上交叉保存。
+	if common.MemoryCacheEnabled {
+		channelStatusLock.Lock()
+		defer channelStatusLock.Unlock()
+	}
+	pollingLock := GetChannelPollingLock(channel.Id)
+	pollingLock.Lock()
+	defer pollingLock.Unlock()
+
+	if channel.ChannelInfo.MultiKeyStatusList == nil {
+		channel.ChannelInfo.MultiKeyStatusList = make(map[int]int)
+	}
+	// 按 key 文本反查下标，与 handlerMultiKeyUpdate 的口径保持一致。
+	for index, candidateKey := range channel.GetKeys() {
+		if candidateKey == key {
+			channel.ChannelInfo.MultiKeyStatusList[index] = status
+			return
+		}
+	}
+}
+
 func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) bool {
 	if common.MemoryCacheEnabled {
 		channelStatusLock.Lock()

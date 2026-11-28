@@ -1,6 +1,7 @@
 package model
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -125,4 +126,45 @@ func TestSaveStatusStateFromSingleKeySnapshotPreservesUnownedColumns(t *testing.
 	otherInfo := stored.GetOtherInfo()
 	assert.Equal(t, "manual operation", otherInfo["status_reason"])
 	assert.Equal(t, float64(1234), otherInfo["status_time"])
+}
+
+// TestMarkChannelKeyDisabledIsRaceFreeWithReader 验证缓存共享渠道上的 key 禁用登记与轮询读取互不同步崩溃喵。
+// 回归目标：此前 relay 热路径在 UpdateChannelStatus 释放锁之后无锁直写
+// ChannelInfo.MultiKeyStatusList，与 GetNextEnabledKey 的读并发会触发
+// "fatal error: concurrent map read and map write"（recover 不到，整进程退出）喵。
+func TestMarkChannelKeyDisabledIsRaceFreeWithReader(t *testing.T) {
+	setupChannelStatusTest(t)
+
+	// 共享渠道对象模拟缓存模式下的 channelsIDM 指针：写者与读者操作同一个实例喵。
+	channel := &Channel{
+		Id:     4242,
+		Name:   "multi-key-race",
+		Key:    "key-a\nkey-b\nkey-c",
+		Status: common.ChannelStatusEnabled,
+		ChannelInfo: ChannelInfo{
+			IsMultiKey:           true,
+			MultiKeySize:         3,
+			MultiKeyMode:         constant.MultiKeyModePolling,
+			MultiKeyPollingIndex: 0,
+		},
+	}
+
+	var waitGroup sync.WaitGroup
+	// 写者：并发登记禁用与恢复，覆盖 map 的增删两条路径喵。
+	waitGroup.Go(func() {
+		for range 200 {
+			MarkChannelKeyDisabled(channel, "key-b", common.ChannelStatusAutoDisabled)
+			MarkChannelKeyDisabled(channel, "key-b", common.ChannelStatusEnabled)
+		}
+	})
+	// 读者：并发轮询取 key，正是线上 relay 每请求都会走的读路径喵。
+	waitGroup.Go(func() {
+		for range 200 {
+			_, _, _ = channel.GetNextEnabledKey()
+		}
+	})
+	waitGroup.Wait()
+
+	// 结束状态必须可读且 key 数量未变喵。
+	require.Len(t, channel.GetKeys(), 3)
 }

@@ -814,3 +814,34 @@ func TestValidateCandidateFailureRuleConsecutiveThreshold(t *testing.T) {
 	rule.ConsecutiveFailureThreshold = 1001
 	require.Error(t, ValidateCandidateFailureRule(rule))
 }
+
+// TestFailureRuleBodyRegexScanBound 验证失败规则正则只扫描响应体前 4 KiB 喵。
+// 上游错误文本总在开头；一次 64 KiB 大小写不敏感匹配约 8-10ms，会随"规则数 × 尝试次数"放大成秒级 CPU 喵。
+func TestFailureRuleBodyRegexScanBound(t *testing.T) {
+	rule := model.VirtualModelFailureRule{HTTPStatus: http.StatusBadGateway, BodyRegex: "overloaded", Action: model.VirtualModelActionRetry}
+
+	// 命中位置在限制内：正常匹配喵。
+	nearHead := "overloaded_error: retry later" + strings.Repeat("x", failureRuleBodyScanLimit)
+	require.True(t, candidateFailureRuleMatches(rule, CandidateFailure{HTTPStatus: http.StatusBadGateway, ErrorClass: "upstream_server_error", BodyPreview: nearHead}))
+
+	// 唯一命中位置在限制之外：按新口径不再扫描，视为不匹配喵。
+	beyondBound := strings.Repeat("x", failureRuleBodyScanLimit) + "overloaded_error"
+	require.False(t, candidateFailureRuleMatches(rule, CandidateFailure{HTTPStatus: http.StatusBadGateway, ErrorClass: "upstream_server_error", BodyPreview: beyondBound}))
+}
+
+// TestFailureRuleBodyRegexCompileCache 验证非法正则被缓存为"永不匹配"，且合法正则重复调用不再重新编译喵。
+func TestFailureRuleBodyRegexCompileCache(t *testing.T) {
+	// 非法模式：candidateFailureRuleMatches 必须返回 false，且缓存中记录为 nil 喵。
+	invalidPattern := "invalid-[regexp"
+	require.Nil(t, compileFailureBodyPattern(invalidPattern))
+	cached, found := failureRulePatternCache.Load(invalidPattern)
+	require.True(t, found)
+	require.Nil(t, cached)
+
+	// 合法模式：两次取回同一个已编译对象，证明命中了缓存喵。
+	validPattern := `(?i)rate_limit`
+	first := compileFailureBodyPattern(validPattern)
+	require.NotNil(t, first)
+	second := compileFailureBodyPattern(validPattern)
+	require.Same(t, first, second)
+}
