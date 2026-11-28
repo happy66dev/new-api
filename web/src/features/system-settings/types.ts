@@ -511,6 +511,10 @@ export type OperationsSettings = {
   'perf_metrics_setting.retention_days': number
 }
 
+export type VirtualModelSettings = {
+  VirtualModelUpstreamAttemptLimit: number
+}
+
 export type SecuritySettings = {
   UserUpstreamEnabled: boolean
   UserUpstreamSharingEnabled: boolean
