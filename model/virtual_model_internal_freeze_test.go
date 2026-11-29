@@ -1,9 +1,13 @@
 package model
 
 import (
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // TestVirtualModelInternalFreezeStateRoundTrip 验证内部候选冻结状态的写入、读取与过期语义喵。
@@ -153,4 +157,135 @@ func TestRecordVirtualModelInternalFailureSafeGuards(t *testing.T) {
 	reached, err = RecordVirtualModelInternalFailure(7, 0, 3, 3000, "rate_limited", 1000)
 	require.NoError(t, err)
 	require.False(t, reached)
+}
+
+// withStatementRecorder 在一段时间内给包级 DB 装上语句记录器，返回记录器并在结束时还原喵。
+// 用于断言"失败计数不再开事务、不再取行锁"这类结构性约束，避免依赖计时喵。
+func withStatementRecorder(t *testing.T) *migrationSQLRecorder {
+	t.Helper()
+	recorder := &migrationSQLRecorder{}
+	previous := DB
+	DB = previous.Session(&gorm.Session{Logger: recorder})
+	t.Cleanup(func() { DB = previous })
+	return recorder
+}
+
+// count 返回记录到的语句中满足给定前缀（忽略大小写与空白）的条数喵。
+func (recorder *migrationSQLRecorder) countPrefix(prefix string) int {
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	total := 0
+	for _, statement := range recorder.statements {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(statement)), prefix) {
+			total++
+		}
+	}
+	return total
+}
+
+// containsSubstring 返回是否有记录语句包含给定片段（忽略大小写）喵。
+func (recorder *migrationSQLRecorder) containsSubstring(fragment string) bool {
+	recorder.mu.Lock()
+	defer recorder.mu.Unlock()
+	upperFragment := strings.ToUpper(fragment)
+	for _, statement := range recorder.statements {
+		if strings.Contains(strings.ToUpper(statement), upperFragment) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestRecordVirtualModelInternalFailureStatementEconomy 验证失败计数在未触发与触发时都不再开事务、不取行锁喵。
+// 阈值 3：前两次各 1 条 UPDATE，第三次 2 条 UPDATE；全程 0 次 BEGIN/COMMIT、0 次 FOR UPDATE喵。
+func TestRecordVirtualModelInternalFailureStatementEconomy(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.AutoMigrate(&VirtualModelInternalFreezeState{}))
+	truncateTables(t)
+
+	recorder := withStatementRecorder(t)
+	const ownerUserID = 7
+	const candidateID = 21
+	const threshold = 3
+	const freezeUntil = int64(3000)
+	const timestamp = int64(1000)
+
+	// 第一次：计数行不存在 → 1 条 INSERT（DoNothing 占位）后命中首次分支喵。
+	tripped, err := RecordVirtualModelInternalFailure(ownerUserID, candidateID, threshold, freezeUntil, "upstream_server_error", timestamp)
+	require.NoError(t, err)
+	require.False(t, tripped)
+	require.Zero(t, recorder.countPrefix("BEGIN"))
+	require.Zero(t, recorder.countPrefix("COMMIT"))
+	require.False(t, recorder.containsSubstring("FOR UPDATE"))
+
+	// 第二次：1 条 UPDATE，仍未触发喵。
+	recorder.reset()
+	tripped, err = RecordVirtualModelInternalFailure(ownerUserID, candidateID, threshold, freezeUntil, "upstream_server_error", timestamp+1)
+	require.NoError(t, err)
+	require.False(t, tripped)
+	require.Equal(t, 1, recorder.countPrefix("UPDATE"))
+	require.Zero(t, recorder.countPrefix("BEGIN"))
+	require.Zero(t, recorder.countPrefix("COMMIT"))
+
+	// 第三次：达到阈值 → 2 条 UPDATE（未达阈值的 0 行 + 触发的 1 行），且计数被清零喵。
+	recorder.reset()
+	tripped, err = RecordVirtualModelInternalFailure(ownerUserID, candidateID, threshold, freezeUntil, "upstream_server_error", timestamp+2)
+	require.NoError(t, err)
+	require.True(t, tripped)
+	require.Equal(t, 2, recorder.countPrefix("UPDATE"))
+	require.Zero(t, recorder.countPrefix("BEGIN"))
+	require.Zero(t, recorder.countPrefix("COMMIT"))
+	require.False(t, recorder.containsSubstring("FOR UPDATE"))
+
+	var stored VirtualModelInternalFreezeState
+	require.NoError(t, DB.Where("owner_user_id = ? AND candidate_id = ?", ownerUserID, candidateID).First(&stored).Error)
+	require.Equal(t, 0, stored.ConsecutiveFails)
+	require.Equal(t, freezeUntil, stored.FrozenUntil)
+}
+
+// TestRecordVirtualModelInternalFailureThresholdOneSingleStatement 验证阈值 1 时用一条 upsert 触发喵。
+func TestRecordVirtualModelInternalFailureThresholdOneSingleStatement(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.AutoMigrate(&VirtualModelInternalFreezeState{}))
+	truncateTables(t)
+
+	recorder := withStatementRecorder(t)
+	tripped, err := RecordVirtualModelInternalFailure(7, 22, 1, 3000, "upstream_server_error", 1000)
+	require.NoError(t, err)
+	require.True(t, tripped)
+	// 单条 upsert 在 SQLite 上表现为 INSERT ... ON CONFLICT喵。
+	require.Equal(t, 1, recorder.countPrefix("INSERT"))
+	require.Zero(t, recorder.countPrefix("BEGIN"))
+	require.Zero(t, recorder.countPrefix("COMMIT"))
+}
+
+// TestRecordVirtualModelInternalFailureConcurrentTrips 验证并发累计不产生负数计数，触发次数等于串行基线喵。
+func TestRecordVirtualModelInternalFailureConcurrentTrips(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.AutoMigrate(&VirtualModelInternalFreezeState{}))
+	truncateTables(t)
+
+	const concurrency = 8
+	const threshold = 3
+	var waitGroup sync.WaitGroup
+	tripCount := atomic.Int64{}
+	for index := range concurrency {
+		waitGroup.Go(func() {
+			tripped, err := RecordVirtualModelInternalFailure(7, 23, threshold, 3000, "upstream_server_error", int64(1000+index))
+			if err != nil {
+				return
+			}
+			if tripped {
+				tripCount.Add(1)
+			}
+		})
+	}
+	waitGroup.Wait()
+
+	var stored VirtualModelInternalFreezeState
+	require.NoError(t, DB.Where("owner_user_id = ? AND candidate_id = ?", 7, 23).First(&stored).Error)
+	// 并发下"触发"可能被重复报告（两步更新不是一对原子操作），但计数必须回到合法的 8 mod 3 且永不为负喵。
+	require.GreaterOrEqual(t, stored.ConsecutiveFails, 0)
+	require.LessOrEqual(t, stored.ConsecutiveFails, threshold-1)
+	require.GreaterOrEqual(t, tripCount.Load(), int64(concurrency/threshold))
 }

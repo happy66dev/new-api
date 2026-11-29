@@ -529,41 +529,8 @@ type VirtualModelExecutionSnapshot struct {
 	GlobalFailureRules []VirtualModelFailureRule
 }
 
-// GetVirtualModelExecutionSnapshot 在单个只读事务中构造候选和规则的不可变执行快照喵。
-func GetVirtualModelExecutionSnapshot(virtualModelID int) (*VirtualModelExecutionSnapshot, error) {
-	// 喵~防御：无效模型编号直接拒绝，避免开始无意义事务或查询全表喵。
-	if virtualModelID <= 0 {
-		return nil, gorm.ErrRecordNotFound
-	}
-	executionSnapshot := &VirtualModelExecutionSnapshot{Candidates: make([]VirtualModelCandidateSnapshot, 0), FailureRulesByCandidateID: make(map[int][]VirtualModelFailureRule), GlobalFailureRules: make([]VirtualModelFailureRule, 0)}
-	transactionError := DB.Transaction(func(transactionDatabase *gorm.DB) error {
-		candidateSnapshots, candidateError := GetEnabledVirtualModelCandidateSnapshotsWithDB(transactionDatabase, virtualModelID)
-		if candidateError != nil {
-			return candidateError
-		}
-		candidateIDs := make([]int, 0, len(candidateSnapshots))
-		for _, candidateSnapshot := range candidateSnapshots {
-			candidateIDs = append(candidateIDs, candidateSnapshot.CandidateID)
-		}
-		failureRulesByCandidateID, rulesError := GetVirtualModelFailureRulesByCandidateIDsWithDB(transactionDatabase, candidateIDs)
-		if rulesError != nil {
-			return rulesError
-		}
-		// 候选级规则与模型级全局兜底规则在同一只读事务内读取，保证一次请求的快照一致性喵。
-		globalFailureRules, globalRulesError := GetVirtualModelGlobalFailureRulesWithDB(transactionDatabase, virtualModelID)
-		if globalRulesError != nil {
-			return globalRulesError
-		}
-		executionSnapshot.Candidates = candidateSnapshots
-		executionSnapshot.FailureRulesByCandidateID = failureRulesByCandidateID
-		executionSnapshot.GlobalFailureRules = globalFailureRules
-		return nil
-	})
-	if transactionError != nil {
-		return nil, transactionError
-	}
-	return executionSnapshot, nil
-}
+// GetVirtualModelExecutionSnapshot 的实现在 virtual_model_snapshot_cache.go：
+// 命中进程内缓存时返回深拷贝，未命中时用 loadVirtualModelExecutionSnapshot 回源喵。
 
 // GetEnabledVirtualModelCandidateSnapshots 使用给定数据库连接按稳定顺序读取本次请求的所有启用候选快照喵。
 func GetEnabledVirtualModelCandidateSnapshotsWithDB(database *gorm.DB, virtualModelID int) ([]VirtualModelCandidateSnapshot, error) {
@@ -763,52 +730,112 @@ func RecordVirtualModelCustomFailureWithDB(database *gorm.DB, ownerUserID int, i
 	if ownerUserID <= 0 || strings.TrimSpace(identityDigest) == "" || threshold <= 0 || currentTimestamp <= 0 {
 		return false, nil
 	}
-	reachedThreshold := false
-	transactionError := database.Transaction(func(tx *gorm.DB) error {
-		var freezeState VirtualModelCustomFreezeState
-		// lockForUpdate 在 MySQL/PostgreSQL 加行锁，SQLite 跳过锁语法（写事务天然串行）喵。
-		queryError := lockForUpdate(tx).Where("owner_user_id = ? AND identity_digest = ?", ownerUserID, identityDigest).First(&freezeState).Error
-		if errors.Is(queryError, gorm.ErrRecordNotFound) {
-			// 首次失败：计数从 1 起，阈值 1 时直接视为触发冻结喵。
-			freezeState = VirtualModelCustomFreezeState{OwnerUserID: ownerUserID, IdentityDigest: identityDigest, ConsecutiveFails: 1, LastFailureClass: strings.TrimSpace(failureClass), UpdatedTime: currentTimestamp}
-			reachedThreshold = 1 >= threshold
-			if reachedThreshold {
-				// 阈值 1 触发：设置冻结时间并把计数清零，供冻结到期后重新攒满一轮喵。
-				freezeState.FrozenUntil = freezeUntil
-				freezeState.ConsecutiveFails = 0
-			}
-			return tx.Create(&freezeState).Error
+	// 喵~防御：先尝试"未达阈值"的那条 UPDATE，再用"已达阈值"的 UPDATE 兜底，
+	// 全程不开启事务、不取行锁。两次 UPDATE 的 WHERE 条件都基于**原始计数列**而非 CASE 结果：
+	// MySQL 默认只把"值实际改变"的行计入 RowsAffected（未开 ClientFoundRows），
+	// 若用钳制后的 CASE 做条件，同一秒内的重复触发会变成空更新并误判为 0 行喵。
+	// 两条语句的 SET 值都必然与匹配值不同，因此 matched == changed，三方言下都可依赖 RowsAffected喵。
+	session := database.Session(&gorm.Session{SkipDefaultTransaction: true})
+	// 阈值 1 表示每次计数都触发：无需读计数，一条 upsert 直接落地并返回 true喵。
+	if threshold <= 1 {
+		// 喵~防御：刻yi不用 ON CONFLICT DO UPDATE 引用旧列——PostgreSQL 会判歧义（42702），
+		// 而 MySQL 5.7 不支持表限定引用；拆成普通 UPDATE + 按需 INSERT 则三方言都合法喵。
+		updated := session.Model(&VirtualModelCustomFreezeState{}).
+			Where("owner_user_id = ? AND identity_digest = ?", ownerUserID, identityDigest).
+			Updates(map[string]any{
+				"frozen_until":       gorm.Expr("CASE WHEN frozen_until > ? THEN frozen_until ELSE ? END", freezeUntil, freezeUntil),
+				"consecutive_fails":  int64(0),
+				"last_failure_class": strings.TrimSpace(failureClass),
+				"updated_time":       currentTimestamp,
+			})
+		if updated.Error != nil {
+			return false, updated.Error
 		}
-		if queryError != nil {
-			return queryError
+		if updated.RowsAffected == 1 {
+			return true, nil
 		}
-		// 已有记录：连续失败计数加一，达到阈值时设置冻结时间并清零计数喵。
-		var frozenUntil int64
-		freezeState.ConsecutiveFails, frozenUntil, reachedThreshold = advanceFreezeCounter(freezeState.ConsecutiveFails, threshold, freezeUntil)
-		freezeState.FrozenUntil = frozenUntil
-		freezeState.LastFailureClass = strings.TrimSpace(failureClass)
-		freezeState.UpdatedTime = currentTimestamp
-		return tx.Model(&freezeState).Select("frozen_until", "consecutive_fails", "last_failure_class", "updated_time").Updates(&freezeState).Error
-	})
-	return reachedThreshold, transactionError
-}
-
-// advanceFreezeCounter 计算累计后的连续失败次数与冻结到期时间喵。
-// 输入：已有计数、阈值、本次应写入的冻结到期时间喵。
-// 输出：新计数、新冻结到期时间、本次是否达到阈值喵。
-// 边界：达到阈值时计数清零（供冻结到期后重新攒满一轮）并采用本次冻结到期时间；未达阈值时计数加一、不冻结喵。
-func advanceFreezeCounter(currentFails int, threshold int, freezeUntil int64) (int, int64, bool) {
-	// 喵~防御：负计数视为零，避免历史脏数据让计数永远无法达到阈值喵。
-	if currentFails < 0 {
-		currentFails = 0
+		inserted := session.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "owner_user_id"}, {Name: "identity_digest"}},
+			DoNothing: true,
+		}).Create(&VirtualModelCustomFreezeState{OwnerUserID: ownerUserID, IdentityDigest: identityDigest, FrozenUntil: freezeUntil, ConsecutiveFails: 0, LastFailureClass: strings.TrimSpace(failureClass), UpdatedTime: currentTimestamp})
+		if inserted.Error != nil {
+			return false, inserted.Error
+		}
+		return true, nil
 	}
-	nextFails := currentFails + 1
-	// 达到阈值：冻结候选并清零计数，语义与自动避险一致喵。
-	if nextFails >= threshold {
-		return 0, freezeUntil, true
+	// 第一步：计数未达阈值前只累加，并清掉旧的冻结时间（与原实现"未触发即写 0"的行为一致）喵。
+	notYetReached := session.Model(&VirtualModelCustomFreezeState{}).
+		Where("owner_user_id = ? AND identity_digest = ?", ownerUserID, identityDigest).
+		Where("consecutive_fails < ?", threshold-1).
+		Updates(map[string]any{
+			"consecutive_fails":  gorm.Expr("CASE WHEN consecutive_fails < 0 THEN 1 ELSE consecutive_fails + 1 END"),
+			"frozen_until":       int64(0),
+			"last_failure_class": strings.TrimSpace(failureClass),
+			"updated_time":       currentTimestamp,
+		})
+	if notYetReached.Error != nil {
+		return false, notYetReached.Error
 	}
-	// 未达阈值：保留累计计数，冻结时间维持零（未冻结）喵。
-	return nextFails, 0, false
+	if notYetReached.RowsAffected == 1 {
+		return false, nil
+	}
+	// 第二步：计数已达阈值边界，累加后触发冻结并把计数清零喵。
+	reached := session.Model(&VirtualModelCustomFreezeState{}).
+		Where("owner_user_id = ? AND identity_digest = ?", ownerUserID, identityDigest).
+		Where("consecutive_fails >= ?", threshold-1).
+		Updates(map[string]any{
+			"consecutive_fails":  int64(0),
+			"frozen_until":       freezeUntil,
+			"last_failure_class": strings.TrimSpace(failureClass),
+			"updated_time":       currentTimestamp,
+		})
+	if reached.Error != nil {
+		return false, reached.Error
+	}
+	if reached.RowsAffected == 1 {
+		return true, nil
+	}
+	// 第三步：两条件都没命中说明该 (owner, identity) 还没有计数行。
+	// 用 DoNothing 先占位，再由"谁真正插入了"决定本次是否触发，避免并发重复建行喵。
+	inserted := session.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "owner_user_id"}, {Name: "identity_digest"}},
+		DoNothing: true,
+	}).Create(&VirtualModelCustomFreezeState{OwnerUserID: ownerUserID, IdentityDigest: identityDigest, FrozenUntil: 0, ConsecutiveFails: 1, LastFailureClass: strings.TrimSpace(failureClass), UpdatedTime: currentTimestamp})
+	if inserted.Error != nil {
+		return false, inserted.Error
+	}
+	if inserted.RowsAffected == 1 {
+		return 1 >= threshold, nil
+	}
+	// 并发对手抢先建了行：重放第一步与第二步一次，谁命中谁决定结果喵。
+	replayNotYetReached := session.Model(&VirtualModelCustomFreezeState{}).
+		Where("owner_user_id = ? AND identity_digest = ?", ownerUserID, identityDigest).
+		Where("consecutive_fails < ?", threshold-1).
+		Updates(map[string]any{
+			"consecutive_fails":  gorm.Expr("CASE WHEN consecutive_fails < 0 THEN 1 ELSE consecutive_fails + 1 END"),
+			"frozen_until":       int64(0),
+			"last_failure_class": strings.TrimSpace(failureClass),
+			"updated_time":       currentTimestamp,
+		})
+	if replayNotYetReached.Error != nil {
+		return false, replayNotYetReached.Error
+	}
+	if replayNotYetReached.RowsAffected == 1 {
+		return false, nil
+	}
+	replayReached := session.Model(&VirtualModelCustomFreezeState{}).
+		Where("owner_user_id = ? AND identity_digest = ?", ownerUserID, identityDigest).
+		Where("consecutive_fails >= ?", threshold-1).
+		Updates(map[string]any{
+			"consecutive_fails":  int64(0),
+			"frozen_until":       freezeUntil,
+			"last_failure_class": strings.TrimSpace(failureClass),
+			"updated_time":       currentTimestamp,
+		})
+	if replayReached.Error != nil {
+		return false, replayReached.Error
+	}
+	return replayReached.RowsAffected == 1, nil
 }
 
 // RecordVirtualModelRuleFailureWithDB 累计一次"命中某条失败规则"的连续失败次数，达到阈值时返回 true 喵。
@@ -824,26 +851,81 @@ func RecordVirtualModelRuleFailureWithDB(database *gorm.DB, ownerUserID int, can
 	if ownerUserID <= 0 || strings.TrimSpace(candidateKey) == "" || ruleOrder < 0 || threshold <= 0 || currentTimestamp <= 0 {
 		return false, nil
 	}
-	reachedThreshold := false
-	transactionError := database.Transaction(func(tx *gorm.DB) error {
-		var counter VirtualModelRuleFailureCounter
-		// lockForUpdate 在 MySQL/PostgreSQL 加行锁，SQLite 跳过锁语法（写事务天然串行）喵。
-		queryError := lockForUpdate(tx).Where("owner_user_id = ? AND candidate_key = ? AND rule_order = ?", ownerUserID, candidateKey, ruleOrder).First(&counter).Error
-		if errors.Is(queryError, gorm.ErrRecordNotFound) {
-			// 首次命中该规则：计数从 1 起，阈值 1 表示一次失败就冻结喵。
-			counter = VirtualModelRuleFailureCounter{OwnerUserID: ownerUserID, CandidateKey: candidateKey, RuleOrder: ruleOrder, UpdatedTime: currentTimestamp}
-			counter.ConsecutiveFails, _, reachedThreshold = advanceFreezeCounter(0, threshold, 0)
-			return tx.Create(&counter).Error
+	session := database.Session(&gorm.Session{SkipDefaultTransaction: true})
+	// 阈值 1 表示每次命中都触发；该表没有 frozen_until 列，只记计数与时间喵。
+	if threshold <= 1 {
+		upsertError := session.Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "owner_user_id"}, {Name: "candidate_key"}, {Name: "rule_order"}},
+			DoUpdates: clause.Assignments(map[string]any{
+				"consecutive_fails": int64(0),
+				"updated_time":      currentTimestamp,
+			}),
+		}).Create(&VirtualModelRuleFailureCounter{OwnerUserID: ownerUserID, CandidateKey: candidateKey, RuleOrder: ruleOrder, ConsecutiveFails: 0, UpdatedTime: currentTimestamp}).Error
+		if upsertError != nil {
+			return false, upsertError
 		}
-		if queryError != nil {
-			return queryError
-		}
-		// 已有记录：连续命中次数加一，达到阈值时计数清零，供冻结到期后重新攒满一轮喵。
-		counter.ConsecutiveFails, _, reachedThreshold = advanceFreezeCounter(counter.ConsecutiveFails, threshold, 0)
-		counter.UpdatedTime = currentTimestamp
-		return tx.Model(&counter).Select("consecutive_fails", "updated_time").Updates(&counter).Error
-	})
-	return reachedThreshold, transactionError
+		return true, nil
+	}
+	// 与自定义/内部候选同一套匹配口径：WHERE 用原始计数列，保证 RowsAffected 在 MySQL 上可信喵。
+	notYetReached := session.Model(&VirtualModelRuleFailureCounter{}).
+		Where("owner_user_id = ? AND candidate_key = ? AND rule_order = ?", ownerUserID, candidateKey, ruleOrder).
+		Where("consecutive_fails < ?", threshold-1).
+		Updates(map[string]any{
+			"consecutive_fails": gorm.Expr("CASE WHEN consecutive_fails < 0 THEN 1 ELSE consecutive_fails + 1 END"),
+			"updated_time":      currentTimestamp,
+		})
+	if notYetReached.Error != nil {
+		return false, notYetReached.Error
+	}
+	if notYetReached.RowsAffected == 1 {
+		return false, nil
+	}
+	reached := session.Model(&VirtualModelRuleFailureCounter{}).
+		Where("owner_user_id = ? AND candidate_key = ? AND rule_order = ?", ownerUserID, candidateKey, ruleOrder).
+		Where("consecutive_fails >= ?", threshold-1).
+		Updates(map[string]any{
+			"consecutive_fails": int64(0),
+			"updated_time":      currentTimestamp,
+		})
+	if reached.Error != nil {
+		return false, reached.Error
+	}
+	if reached.RowsAffected == 1 {
+		return true, nil
+	}
+	// 计数行尚不存在：先 DoNothing 占位，插入成功即本次为首次命中喵。
+	inserted := session.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "owner_user_id"}, {Name: "candidate_key"}, {Name: "rule_order"}},
+		DoNothing: true,
+	}).Create(&VirtualModelRuleFailureCounter{OwnerUserID: ownerUserID, CandidateKey: candidateKey, RuleOrder: ruleOrder, ConsecutiveFails: 1, UpdatedTime: currentTimestamp})
+	if inserted.Error != nil {
+		return false, inserted.Error
+	}
+	if inserted.RowsAffected == 1 {
+		return 1 >= threshold, nil
+	}
+	// 并发对手抢先建行：重放一次两步 UPDATE喵。
+	replayNotYetReached := session.Model(&VirtualModelRuleFailureCounter{}).
+		Where("owner_user_id = ? AND candidate_key = ? AND rule_order = ?", ownerUserID, candidateKey, ruleOrder).
+		Where("consecutive_fails < ?", threshold-1).
+		Updates(map[string]any{
+			"consecutive_fails": gorm.Expr("CASE WHEN consecutive_fails < 0 THEN 1 ELSE consecutive_fails + 1 END"),
+			"updated_time":      currentTimestamp,
+		})
+	if replayNotYetReached.Error != nil {
+		return false, replayNotYetReached.Error
+	}
+	if replayNotYetReached.RowsAffected == 1 {
+		return false, nil
+	}
+	replayReached := session.Model(&VirtualModelRuleFailureCounter{}).
+		Where("owner_user_id = ? AND candidate_key = ? AND rule_order = ?", ownerUserID, candidateKey, ruleOrder).
+		Where("consecutive_fails >= ?", threshold-1).
+		Updates(map[string]any{"consecutive_fails": int64(0), "updated_time": currentTimestamp})
+	if replayReached.Error != nil {
+		return false, replayReached.Error
+	}
+	return replayReached.RowsAffected == 1, nil
 }
 
 // RecordVirtualModelRuleFailure 在全局连接上累计一次规则级连续失败计数喵。
@@ -962,38 +1044,103 @@ func RecordVirtualModelInternalFailureWithDB(database *gorm.DB, ownerUserID int,
 	if ownerUserID <= 0 || candidateID <= 0 || threshold <= 0 || currentTimestamp <= 0 {
 		return false, nil
 	}
-	reachedThreshold := false
-	transactionError := database.Transaction(func(tx *gorm.DB) error {
-		var freezeState VirtualModelInternalFreezeState
-		// lockForUpdate 在 MySQL/PostgreSQL 加行锁，SQLite 跳过锁语法（写事务天然串行）喵。
-		queryError := lockForUpdate(tx).Where("owner_user_id = ? AND candidate_id = ?", ownerUserID, candidateID).First(&freezeState).Error
-		if errors.Is(queryError, gorm.ErrRecordNotFound) {
-			// 首次失败：计数从 1 起，阈值 1 时直接视为触发冻结喵。
-			freezeState = VirtualModelInternalFreezeState{OwnerUserID: ownerUserID, CandidateID: candidateID, ConsecutiveFails: 1, LastFailureClass: strings.TrimSpace(failureClass), UpdatedTime: currentTimestamp}
-			if 1 >= threshold {
-				// 阈值 1 触发：设置冻结时间，计数已从 1 归零需要显式清零喵。
-				freezeState.FrozenUntil = freezeUntil
-				freezeState.ConsecutiveFails = 0
-				reachedThreshold = true
-			}
-			return tx.Create(&freezeState).Error
+	session := database.Session(&gorm.Session{SkipDefaultTransaction: true})
+	// 阈值 1 表示每次计数都触发：一条 upsert 落地并返回 true喵。
+	if threshold <= 1 {
+		// 喵~防御：同自定义候选，ON CONFLICT DO UPDATE 里引用旧列在 PostgreSQL 上会歧义，故拆成两步喵。
+		updated := session.Model(&VirtualModelInternalFreezeState{}).
+			Where("owner_user_id = ? AND candidate_id = ?", ownerUserID, candidateID).
+			Updates(map[string]any{
+				"frozen_until":       gorm.Expr("CASE WHEN frozen_until > ? THEN frozen_until ELSE ? END", freezeUntil, freezeUntil),
+				"consecutive_fails":  int64(0),
+				"last_failure_class": strings.TrimSpace(failureClass),
+				"updated_time":       currentTimestamp,
+			})
+		if updated.Error != nil {
+			return false, updated.Error
 		}
-		if queryError != nil {
-			return queryError
+		if updated.RowsAffected == 1 {
+			return true, nil
 		}
-		// 已有记录：连续失败计数加一，达到阈值时设置冻结时间并清零计数喵。
-		freezeState.ConsecutiveFails++
-		freezeState.LastFailureClass = strings.TrimSpace(failureClass)
-		freezeState.UpdatedTime = currentTimestamp
-		if freezeState.ConsecutiveFails >= threshold {
-			// 达阈值触发冻结：设置冻结时间，计数清零供冻结到期后重新攒满一轮喵。
-			freezeState.FrozenUntil = freezeUntil
-			freezeState.ConsecutiveFails = 0
-			reachedThreshold = true
+		inserted := session.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "owner_user_id"}, {Name: "candidate_id"}},
+			DoNothing: true,
+		}).Create(&VirtualModelInternalFreezeState{OwnerUserID: ownerUserID, CandidateID: candidateID, FrozenUntil: freezeUntil, ConsecutiveFails: 0, LastFailureClass: strings.TrimSpace(failureClass), UpdatedTime: currentTimestamp})
+		if inserted.Error != nil {
+			return false, inserted.Error
 		}
-		return tx.Model(&freezeState).Select("frozen_until", "consecutive_fails", "last_failure_class", "updated_time").Updates(freezeState).Error
-	})
-	return reachedThreshold, transactionError
+		return true, nil
+	}
+	// 第一步：未达阈值前只累加计数；内部候选在未触发时**保留**既有冻结时间（与原实现一致）喵。
+	notYetReached := session.Model(&VirtualModelInternalFreezeState{}).
+		Where("owner_user_id = ? AND candidate_id = ?", ownerUserID, candidateID).
+		Where("consecutive_fails < ?", threshold-1).
+		Updates(map[string]any{
+			"consecutive_fails":  gorm.Expr("CASE WHEN consecutive_fails < 0 THEN 1 ELSE consecutive_fails + 1 END"),
+			"last_failure_class": strings.TrimSpace(failureClass),
+			"updated_time":       currentTimestamp,
+		})
+	if notYetReached.Error != nil {
+		return false, notYetReached.Error
+	}
+	if notYetReached.RowsAffected == 1 {
+		return false, nil
+	}
+	// 第二步：已达阈值边界，累加后触发冻结并清零计数喵。
+	reached := session.Model(&VirtualModelInternalFreezeState{}).
+		Where("owner_user_id = ? AND candidate_id = ?", ownerUserID, candidateID).
+		Where("consecutive_fails >= ?", threshold-1).
+		Updates(map[string]any{
+			"consecutive_fails":  int64(0),
+			"frozen_until":       freezeUntil,
+			"last_failure_class": strings.TrimSpace(failureClass),
+			"updated_time":       currentTimestamp,
+		})
+	if reached.Error != nil {
+		return false, reached.Error
+	}
+	if reached.RowsAffected == 1 {
+		return true, nil
+	}
+	// 第三步：计数行尚不存在，先 DoNothing 占位喵。
+	inserted := session.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "owner_user_id"}, {Name: "candidate_id"}},
+		DoNothing: true,
+	}).Create(&VirtualModelInternalFreezeState{OwnerUserID: ownerUserID, CandidateID: candidateID, FrozenUntil: 0, ConsecutiveFails: 1, LastFailureClass: strings.TrimSpace(failureClass), UpdatedTime: currentTimestamp})
+	if inserted.Error != nil {
+		return false, inserted.Error
+	}
+	if inserted.RowsAffected == 1 {
+		return 1 >= threshold, nil
+	}
+	// 并发对手抢先建行：重放一次两步 UPDATE喵。
+	replayNotYetReached := session.Model(&VirtualModelInternalFreezeState{}).
+		Where("owner_user_id = ? AND candidate_id = ?", ownerUserID, candidateID).
+		Where("consecutive_fails < ?", threshold-1).
+		Updates(map[string]any{
+			"consecutive_fails":  gorm.Expr("CASE WHEN consecutive_fails < 0 THEN 1 ELSE consecutive_fails + 1 END"),
+			"last_failure_class": strings.TrimSpace(failureClass),
+			"updated_time":       currentTimestamp,
+		})
+	if replayNotYetReached.Error != nil {
+		return false, replayNotYetReached.Error
+	}
+	if replayNotYetReached.RowsAffected == 1 {
+		return false, nil
+	}
+	replayReached := session.Model(&VirtualModelInternalFreezeState{}).
+		Where("owner_user_id = ? AND candidate_id = ?", ownerUserID, candidateID).
+		Where("consecutive_fails >= ?", threshold-1).
+		Updates(map[string]any{
+			"consecutive_fails":  int64(0),
+			"frozen_until":       freezeUntil,
+			"last_failure_class": strings.TrimSpace(failureClass),
+			"updated_time":       currentTimestamp,
+		})
+	if replayReached.Error != nil {
+		return false, replayReached.Error
+	}
+	return replayReached.RowsAffected == 1, nil
 }
 
 // ClearVirtualModelInternalFreezeStateWithDB 使用给定数据库连接仅清除本次调用开始前已存在的内部候选自动冻结状态喵。
@@ -1021,7 +1168,7 @@ func DeleteVirtualModelByOwnerWithVersion(virtualModelID int, ownerUserID int, o
 	if virtualModelID <= 0 || ownerUserID <= 0 || operatorID <= 0 || expectedVersion <= 0 {
 		return gorm.ErrRecordNotFound
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
+	transactionError := DB.Transaction(func(tx *gorm.DB) error {
 		virtualModel := &VirtualModel{}
 		if err := tx.Where("id = ? AND owner_user_id = ?", virtualModelID, ownerUserID).First(virtualModel).Error; err != nil {
 			return gorm.ErrRecordNotFound
@@ -1083,6 +1230,12 @@ func DeleteVirtualModelByOwnerWithVersion(virtualModelID int, ownerUserID int, o
 		}
 		return nil
 	})
+	if transactionError != nil {
+		return transactionError
+	}
+	// 删除提交成功后才让执行快照缓存失效，避免已删除的模型在 TTL 内继续被服务喵。
+	InvalidateVirtualModelExecutionSnapshot(virtualModelID)
+	return nil
 }
 
 // DeleteVirtualModelCandidateRuntimeState 删除候选路由目标变更后应作废的全部运行态喵。
@@ -1173,6 +1326,11 @@ func DeleteOrphanVirtualModelInternalCandidatesByModel(modelName string) (int, e
 	if len(orphanCandidateIDs) == 0 {
 		return 0, nil
 	}
+	// 喵~防御：必须在删除之前取回归属模型编号，删除后这些行已不存在、查不到归属喵。
+	var owningModelIDs []int
+	if pluckError := DB.Model(&VirtualModelCandidate{}).Where("id IN ?", orphanCandidateIDs).Pluck("virtual_model_id", &owningModelIDs).Error; pluckError != nil {
+		return 0, pluckError
+	}
 	// 事务内级联删除孤儿候选及其规则、冻结和加密配置，保证一致性喵。
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Unscoped().Where("candidate_id IN ?", orphanCandidateIDs).Delete(&VirtualModelFailureRule{}).Error; err != nil {
@@ -1193,6 +1351,9 @@ func DeleteOrphanVirtualModelInternalCandidatesByModel(modelName string) (int, e
 	})
 	if err != nil {
 		return 0, err
+	}
+	for _, owningModelID := range owningModelIDs {
+		InvalidateVirtualModelExecutionSnapshot(owningModelID)
 	}
 	return len(orphanCandidateIDs), nil
 }

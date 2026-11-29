@@ -377,6 +377,9 @@ func CreateVirtualModel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	// 喵~防御：SQLite 的自增编号在删除后可能被复用，创建时清一次缓存，
+	// 避免把上一个同编号模型的快照发给新模型喵。
+	model.InvalidateVirtualModelExecutionSnapshot(virtualModel.ID)
 	response, err := buildVirtualModelResponse(virtualModel)
 	if err != nil {
 		common.ApiError(c, err)
@@ -478,6 +481,8 @@ func DeleteVirtualModel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	// 删除后必须清缓存，避免已删除的模型在 TTL 内继续被服务喵。
+	model.InvalidateVirtualModelExecutionSnapshot(modelID)
 	common.ApiSuccess(c, gin.H{"id": modelID})
 }
 
@@ -614,6 +619,8 @@ func ReplaceVirtualModelCandidates(c *gin.Context) {
 	for _, probeModelName := range resetProbeModelNames {
 		perfmetrics.ClearEntityProbeHotBucket(probeModelName, perfmetrics.EntityProbeGroupSelf)
 	}
+	// 执行快照缓存同样是事务提交后才失效：回滚的事务不得驱逐缓存喵。
+	model.InvalidateVirtualModelExecutionSnapshot(modelID)
 	response, err := buildVirtualModelResponse(virtualModel)
 	if err != nil {
 		common.ApiError(c, err)
@@ -1000,6 +1007,8 @@ func ReplaceVirtualModelCandidateFailureRules(c *gin.Context) {
 		return
 	}
 	virtualModel.Version = input.Version + 1
+	// 失败规则参与执行快照，事务提交后必须让缓存失效，否则改完规则仍会按旧规则跑最多一个 TTL喵。
+	model.InvalidateVirtualModelExecutionSnapshot(modelID)
 	response, responseError := buildVirtualModelResponse(virtualModel)
 	if responseError != nil {
 		common.ApiError(c, responseError)
@@ -1062,6 +1071,8 @@ func ReplaceVirtualModelGlobalFailureRules(c *gin.Context) {
 		return
 	}
 	virtualModel.Version = input.Version + 1
+	// 全局兜底规则同样参与执行快照，事务提交后必须让缓存失效喵。
+	model.InvalidateVirtualModelExecutionSnapshot(modelID)
 	response, responseError := buildVirtualModelResponse(virtualModel)
 	if responseError != nil {
 		common.ApiError(c, responseError)

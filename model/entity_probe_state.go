@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"strings"
 
 	"gorm.io/gorm"
@@ -49,7 +50,108 @@ func (EntityProbeState) TableName() string {
 	return "entity_probe_states"
 }
 
-// RecordEntityProbeCounted 记录一次计入成功率的真实调用结果（成功/失败都累计请求数）喵。
+// EntityProbeCount 汇总一次请求内同一实体的多次调用结果，供请求收尾一次性落库喵。
+// 折合口径（与逐次调用 RecordEntityProbeCounted 完全等价）：
+//   - RequestCount / SuccessCount 为增量，累加到既有计数上；
+//   - LastAt / LastSuccess / LastLatencyMs / LastError 取该批最后一条样本；
+//   - LastFailureAt / LastFailureError 取该批最后一条**失败**样本；批内没有失败时必须保持原值，
+//     由调用方把 HasFailure 置 false（或把 LastFailureAt 留 0）来表达喵。
+type EntityProbeCount struct {
+	Scope            string
+	EntityID         int64
+	VirtualID        int64
+	OwnerUserID      int
+	RequestCount     int64
+	SuccessCount     int64
+	LastAt           int64
+	LastSuccess      bool
+	LastLatencyMs    int64
+	LastError        string
+	HasFailure       bool
+	LastFailureAt    int64
+	LastFailureError string
+}
+
+// RecordEntityProbeCounts 把一批已折合的实体调用结果各用一条语句落库喵。
+// 每个实体一条 OnConflict upsert：不开启事务、不持锁，实体之间互不阻塞喵。
+// 单个实体失败会继续处理其余实体，最后返回首个错误，避免一个坏实体吞掉整批样本喵。
+func RecordEntityProbeCounts(ctx context.Context, counts []EntityProbeCount) error {
+	// 喵~防御：数据库未初始化或没有样本时静默跳过，状态检测绝不影响请求主流程喵。
+	if DB == nil || len(counts) == 0 {
+		return nil
+	}
+	session := DB.Session(&gorm.Session{SkipDefaultTransaction: true})
+	if ctx != nil {
+		session = session.WithContext(ctx)
+	}
+	var firstError error
+	for _, count := range counts {
+		// 喵~防御：作用域或实体标识无效、或增量为零时跳过，避免产生空行或无意义写喵。
+		if strings.TrimSpace(count.Scope) == "" || count.EntityID <= 0 || count.RequestCount <= 0 {
+			continue
+		}
+		// 喵~防御：只有"本批确有失败且时间戳有效"时才允许覆盖失败历史，
+		// 否则任何调用方都无法误清空既有失败记录喵。
+		hasFailure := count.HasFailure && count.LastFailureAt > 0
+		lastFailureAtForInsert := int64(0)
+		lastFailureErrorForInsert := ""
+		// 喵~防御：DoUpdates 只写显式列；本批没有失败时**直接不列出**失败列，
+		// 旧失败信息自然保留。这比 CASE WHEN 更可移植——ON CONFLICT 的
+		// 喵~防御：这里刻意不用 ON CONFLICT DO UPDATE 做自增——DO UPDATE 里任何对旧列的引用
+		// 在 PostgreSQL 上都会被判为歧义（42702：新行与旧行同名），而 MySQL 5.7 又不支持
+		// 表限定引用；拆成普通 UPDATE + 缺失时 INSERT 两步，三方言都合法且仍是单行原子写喵。
+		updates := map[string]any{
+			"last_at":         count.LastAt,
+			"last_success":    count.LastSuccess,
+			"last_latency_ms": count.LastLatencyMs,
+			"last_error":      count.LastError,
+			"request_count":   gorm.Expr("request_count + ?", count.RequestCount),
+			"success_count":   gorm.Expr("success_count + ?", count.SuccessCount),
+		}
+		if hasFailure {
+			lastFailureAtForInsert = count.LastFailureAt
+			lastFailureErrorForInsert = count.LastFailureError
+			updates["last_failure_at"] = count.LastFailureAt
+			updates["last_failure_error"] = count.LastFailureError
+		}
+		updated := session.Model(&EntityProbeState{}).
+			Where("scope = ? AND entity_id = ?", count.Scope, count.EntityID).
+			Updates(updates)
+		if updated.Error != nil {
+			if firstError == nil {
+				firstError = updated.Error
+			}
+			continue
+		}
+		if updated.RowsAffected > 0 {
+			continue
+		}
+		// 行不存在：用 DoNothing 占位插入，并发对手抢先插入时本次静默放弃，计数由对手负责喵。
+		inserted := session.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "scope"}, {Name: "entity_id"}},
+			DoNothing: true,
+		}).Create(&EntityProbeState{
+			Scope:            count.Scope,
+			EntityID:         count.EntityID,
+			VirtualID:        count.VirtualID,
+			OwnerUserID:      count.OwnerUserID,
+			LastAt:           count.LastAt,
+			LastSuccess:      count.LastSuccess,
+			LastLatencyMs:    count.LastLatencyMs,
+			LastError:        count.LastError,
+			LastFailureAt:    lastFailureAtForInsert,
+			LastFailureError: lastFailureErrorForInsert,
+			RequestCount:     count.RequestCount,
+			SuccessCount:     count.SuccessCount,
+		})
+		if inserted.Error != nil && firstError == nil {
+			firstError = inserted.Error
+		}
+	}
+	return firstError
+}
+
+// RecordEntityProbeCount 记录一次计入成功率的真实调用结果（成功/失败都累计请求数）喵。
 // 使用 OnConflict 条件更新保证并发请求原子累加，不覆盖他人已写入的计数喵。
 func RecordEntityProbeCounted(scope string, entityID int64, virtualID int64, ownerUserID int, now int64, success bool, latencyMs int64, lastError string) error {
 	// 喵~防御：数据库未初始化时静默跳过，状态检测是观察性副作用，绝不影响请求主流程喵。
@@ -61,45 +163,26 @@ func RecordEntityProbeCounted(scope string, entityID int64, virtualID int64, own
 		return nil
 	}
 	// 只有成功才让 success_count 递增，失败保持原值喵。
-	successIncrement := 0
+	successIncrement := int64(0)
 	if success {
 		successIncrement = 1
 	}
-	// 新行插入时：失败则立即记录失败时间与错误，成功则留空等待后续失败喵。
-	lastFailureAtForInsert := int64(0)
-	lastFailureErrorForInsert := ""
-	if !success {
-		lastFailureAtForInsert = now
-		lastFailureErrorForInsert = lastError
-	}
-	// 最近一次失败只在失败时更新，成功保留上次失败信息（用户希望即使最近成功也能看到失败历史）喵。
-	return DB.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "scope"}, {Name: "entity_id"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			"last_at":         now,
-			"last_success":    success,
-			"last_latency_ms": latencyMs,
-			"last_error":      lastError,
-			// 喵~防御：成功时用 CASE 保留旧失败信息，失败时才写入最新失败，避免成功调用清空失败历史喵。
-			"last_failure_at":   gorm.Expr("CASE WHEN ? = 1 THEN last_failure_at ELSE ? END", successIncrement, now),
-			"last_failure_error": gorm.Expr("CASE WHEN ? = 1 THEN last_failure_error ELSE ? END", successIncrement, lastError),
-			"request_count":   gorm.Expr("request_count + 1"),
-			"success_count":   gorm.Expr("success_count + ?", successIncrement),
-		}),
-	}).Create(&EntityProbeState{
+	// 单次调用折合成一条一批，与批量入口共用同一份折合与写库实现，避免两处口径漂移喵。
+	return RecordEntityProbeCounts(nil, []EntityProbeCount{{
 		Scope:            scope,
 		EntityID:         entityID,
 		VirtualID:        virtualID,
 		OwnerUserID:      ownerUserID,
+		RequestCount:     1,
+		SuccessCount:     successIncrement,
 		LastAt:           now,
 		LastSuccess:      success,
 		LastLatencyMs:    latencyMs,
 		LastError:        lastError,
-		LastFailureAt:    lastFailureAtForInsert,
-		LastFailureError: lastFailureErrorForInsert,
-		RequestCount:     1,
-		SuccessCount:     int64(successIncrement),
-	}).Error
+		HasFailure:       !success,
+		LastFailureAt:    now,
+		LastFailureError: lastError,
+	}})
 }
 
 // TouchEntityProbeLastAt 记录一次不计入成功率（配置态请求）的最近调用时间喵。
