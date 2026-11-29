@@ -13,6 +13,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
+	"github.com/go-redis/redis/v8"
 )
 
 var hotBuckets sync.Map
@@ -128,9 +129,20 @@ func HasCacheHit(usage *dto.Usage) bool {
 }
 
 func Record(sample Sample) {
+	key := recordHotBucket(sample)
+	if key.model == "" {
+		return
+	}
+	recordRedis(key, sample)
+}
+
+// recordHotBucket 把单个样本累加进内存小时桶并返回其桶键喵。
+// 关闭采样或模型名为空时返回零值 bucketKey（model 为空），由调用方据此跳过 Redis 写入喵。
+// 开关按样本逐个读取：批量入口也必须逐样本判活，不能只在一处判断喵。
+func recordHotBucket(sample Sample) bucketKey {
 	setting := perf_metrics_setting.GetSetting()
 	if !setting.Enabled || sample.Model == "" {
-		return
+		return bucketKey{}
 	}
 	if sample.Group == "" {
 		sample.Group = "default"
@@ -146,7 +158,42 @@ func Record(sample Sample) {
 	}
 	actual, _ := hotBuckets.LoadOrStore(key, &atomicBucket{})
 	actual.(*atomicBucket).add(sample)
-	recordRedis(key, sample)
+	return key
+}
+
+// pendingSample 记录一个待写入 Redis 的样本及其桶键喵。
+type pendingSample struct {
+	key    bucketKey
+	sample Sample
+}
+
+// RecordBatch 把同一请求内产生的多个样本合并成一次内存累加与一次 Redis 管道喵。
+// 语义与对每个样本依次调用 Record 完全等价：内存桶逐个累加，Redis 命令合成一个 MULTI/EXEC喵。
+// 目的是避免每次候选尝试都各开一条同步管道（每次 1 秒超时、占用连接池）喵。
+func RecordBatch(samples []Sample) {
+	// 内存桶必须无条件累加：整批即使没开 Redis 也要写进小时桶喵。
+	pending := make([]pendingSample, 0, len(samples))
+	for _, sample := range samples {
+		key := recordHotBucket(sample)
+		if key.model == "" {
+			continue
+		}
+		pending = append(pending, pendingSample{key: key, sample: sample})
+	}
+	if len(pending) == 0 {
+		return
+	}
+	if !common.RedisEnabled || common.RDB == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	pipe := common.RDB.TxPipeline()
+	for _, item := range pending {
+		appendRedisSampleCommands(pipe, ctx, redisBucketKey(item.key), item.sample)
+	}
+	_, _ = pipe.Exec(ctx)
 }
 
 func Query(params QueryParams) (QueryResult, error) {
@@ -489,8 +536,14 @@ func recordRedis(key bucketKey, sample Sample) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 
-	redisKey := redisBucketKey(key)
 	pipe := common.RDB.TxPipeline()
+	appendRedisSampleCommands(pipe, ctx, redisBucketKey(key), sample)
+	_, _ = pipe.Exec(ctx)
+}
+
+// appendRedisSampleCommands 把单个样本的计数命令追加进调用方的管道，由调用方统一 Exec 喵。
+// 单样本入口与批量入口共用这一份命令定义，避免两处口径漂移喵。
+func appendRedisSampleCommands(pipe redis.Pipeliner, ctx context.Context, redisKey string, sample Sample) {
 	pipe.HIncrBy(ctx, redisKey, "req", 1)
 	if sample.Success {
 		pipe.HIncrBy(ctx, redisKey, "ok", 1)
@@ -526,7 +579,6 @@ func recordRedis(key bucketKey, sample Sample) {
 		pipe.HIncrBy(ctx, redisKey, "cache_creation_1h", sample.CacheCreation1hTokens)
 	}
 	pipe.Expire(ctx, redisKey, time.Hour)
-	_, _ = pipe.Exec(ctx)
 }
 
 func redisBucketKey(key bucketKey) string {

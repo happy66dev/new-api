@@ -1,12 +1,14 @@
 package middleware
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -59,6 +61,9 @@ func Distribute() func(c *gin.Context) {
 		}
 		// 虚拟模型请求（virtual/ 命名空间）：进入独立执行链管理候选/失败重试/计费，多数情况在内部完成路由喵。
 		if shouldSelectChannel && isVirtualModelRequest(modelRequest.Model) {
+			// 喵~防御：聚合刷写必须注册在 handleVirtualModelRequest 之前，才能连带覆盖它内部 panic 的展开路径；
+			// defer 后进先出，因此它实际在 ExitVirtualModelInflight 之后执行，不把刷写耗时算进活跃请求喵。
+			defer flushVirtualModelProbeAggregate(c)
 			handled := handleVirtualModelRequest(c, modelRequest)
 			// 活跃请求退出：请求链完成（含 custom 候选同步结束）后统一清理注册表喵。
 			if executionState, foundState := getVirtualModelExecutionState(c); foundState && executionState.inflightRequestID != "" {
@@ -349,6 +354,167 @@ type virtualModelExecutionState struct {
 	// groupAccessSkippedCandidateIDs 记录因调用者失去分组权限而被摘除的内部候选喵。
 	// 用途：整条候选链都是"分组无权被跳过"时，收尾要给「你没有访问该分组的权限」而不是笼统的模型不可用喵。
 	groupAccessSkippedCandidateIDs map[int]bool
+	// probeAggregate 累积本次请求的实体状态样本，在请求收尾一次性落库喵。
+	// 不能让每个候选尝试各自 upsert：同一候选行的唯一索引会让并发请求串行化喵。
+	probeAggregate virtualModelProbeAggregate
+}
+
+// virtualModelProbeFlushTimeout 是收尾批量写实体状态的超时时间喵。
+// 取 30 秒与 SQLite 的 busy_timeout(30000) 对齐：收尾发生在响应字节已写出之后，
+// 只占用连接回收时间、不拖慢客户端；比 30 秒更短会把"排队等写锁"误判成失败并丢样本喵。
+const virtualModelProbeFlushTimeout = 30 * time.Second
+
+// virtualModelProbeKey 是实体状态行的唯一标识喵。
+type virtualModelProbeKey struct {
+	scope    string
+	entityID int64
+}
+
+// virtualModelProbeEntry 是同一实体在一批样本内的折合结果喵。
+type virtualModelProbeEntry struct {
+	virtualID        int64
+	ownerUserID      int
+	requestCount     int64
+	successCount     int64
+	lastAt           int64
+	lastSuccess      bool
+	lastLatencyMs    int64
+	lastError        string
+	hasFailure       bool
+	lastFailureAt    int64
+	lastFailureError string
+}
+
+// virtualModelProbeAggregate 把一次虚拟模型请求内的全部实体状态样本折合成一批喵。
+// 折合口径与逐次调用 model.RecordEntityProbeCounted 完全等价：
+// 计数累加，最近一次值取最后一条样本，失败信息只在失败样本上更新喵。
+type virtualModelProbeAggregate struct {
+	mu      sync.Mutex
+	order   []virtualModelProbeKey
+	entries map[virtualModelProbeKey]*virtualModelProbeEntry
+	samples []perfmetrics.Sample
+	flushed bool
+}
+
+// record 折合一条实体状态样本喵。
+func (aggregate *virtualModelProbeAggregate) record(scope string, entityID int64, virtualID int64, ownerUserID int, now int64, success bool, latencyMs int64, lastError string) {
+	aggregate.mu.Lock()
+	if aggregate.flushed {
+		aggregate.mu.Unlock()
+		// 喵~防御：收尾之后仍有写入时退回逐条直写，宁可多一次写也不静默丢样本喵。
+		_ = model.RecordEntityProbeCounted(scope, entityID, virtualID, ownerUserID, now, success, latencyMs, lastError)
+		return
+	}
+	if aggregate.entries == nil {
+		aggregate.entries = make(map[virtualModelProbeKey]*virtualModelProbeEntry, 4)
+	}
+	key := virtualModelProbeKey{scope: scope, entityID: entityID}
+	entry, exists := aggregate.entries[key]
+	if !exists {
+		entry = &virtualModelProbeEntry{virtualID: virtualID, ownerUserID: ownerUserID}
+		aggregate.entries[key] = entry
+		aggregate.order = append(aggregate.order, key)
+	}
+	entry.requestCount++
+	if success {
+		entry.successCount++
+	}
+	entry.lastAt = now
+	entry.lastSuccess = success
+	entry.lastLatencyMs = latencyMs
+	entry.lastError = lastError
+	// 失败历史只在失败样本上更新，成功后保留上次失败信息喵。
+	if !success {
+		entry.hasFailure = true
+		entry.lastFailureAt = now
+		entry.lastFailureError = lastError
+	}
+	aggregate.mu.Unlock()
+}
+
+// recordSample 累积一条性能统计样本喵。
+func (aggregate *virtualModelProbeAggregate) recordSample(sample perfmetrics.Sample) {
+	aggregate.mu.Lock()
+	if aggregate.flushed {
+		aggregate.mu.Unlock()
+		// 喵~防御：收尾之后仍有样本时直接走单条入口，避免丢失喵。
+		perfmetrics.Record(sample)
+		return
+	}
+	aggregate.samples = append(aggregate.samples, sample)
+	aggregate.mu.Unlock()
+}
+
+// flush 把累积的样本与实体状态各写一次，并标记已收尾喵。
+// 重复调用是幂等的：第二次起直接返回，不会重复累加计数喵。
+func (aggregate *virtualModelProbeAggregate) flush() {
+	aggregate.mu.Lock()
+	if aggregate.flushed {
+		aggregate.mu.Unlock()
+		return
+	}
+	aggregate.flushed = true
+	order := aggregate.order
+	entries := aggregate.entries
+	samples := aggregate.samples
+	aggregate.order = nil
+	aggregate.entries = nil
+	aggregate.samples = nil
+	aggregate.mu.Unlock()
+
+	if len(samples) > 0 {
+		perfmetrics.RecordBatch(samples)
+	}
+	if len(entries) == 0 {
+		return
+	}
+	counts := make([]model.EntityProbeCount, 0, len(order))
+	for _, key := range order {
+		entry := entries[key]
+		if entry == nil {
+			continue
+		}
+		counts = append(counts, model.EntityProbeCount{
+			Scope:            key.scope,
+			EntityID:         key.entityID,
+			VirtualID:        entry.virtualID,
+			OwnerUserID:      entry.ownerUserID,
+			RequestCount:     entry.requestCount,
+			SuccessCount:     entry.successCount,
+			LastAt:           entry.lastAt,
+			LastSuccess:      entry.lastSuccess,
+			LastLatencyMs:    entry.lastLatencyMs,
+			LastError:        entry.lastError,
+			HasFailure:       entry.hasFailure,
+			LastFailureAt:    entry.lastFailureAt,
+			LastFailureError: entry.lastFailureError,
+		})
+	}
+	// 喵~防御：这里不能用 c.Request.Context()：收尾时客户端可能已断开、上下文已取消，
+	// 会让本该落库的统计被静默丢弃喵。
+	ctx, cancel := context.WithTimeout(context.Background(), virtualModelProbeFlushTimeout)
+	defer cancel()
+	if flushError := model.RecordEntityProbeCounts(ctx, counts); flushError != nil {
+		common.SysError("virtual model entity probe flush failed: " + flushError.Error())
+	}
+}
+
+// flushVirtualModelProbeAggregate 在虚拟模型请求收尾时一次性落库累积的实体状态喵。
+func flushVirtualModelProbeAggregate(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	executionState, foundState := getVirtualModelExecutionState(c)
+	if !foundState || executionState == nil {
+		return
+	}
+	// 喵~防御：收尾可能在 panic 展开过程中执行，二次 panic 会覆盖原始错误，这里自行兜住喵。
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			common.SysError(fmt.Sprintf("virtual model entity probe flush panicked: %v", recovered))
+		}
+	}()
+	executionState.probeAggregate.flush()
 }
 
 // handleVirtualModelRequest 验证虚拟模型授权、构造请求级快照并激活首个可执行候选喵。
@@ -1261,10 +1427,9 @@ func recordVirtualModelCandidateProbe(c *gin.Context, executionState *virtualMod
 	if success {
 		extras = executionState.successExtras
 	}
-	perfmetrics.RecordEntityProbe(probeModelName, latencyMs, success, extras)
-	now := time.Now().Unix()
-	// 候选节点状态行的 EntityID 为候选 id、VirtualID 为所属虚拟模型 id，供按模型聚合查询喵。
-	_ = model.RecordEntityProbeCounted(model.EntityProbeScopeVirtualCandidate, int64(candidateID), int64(executionState.virtualModelID), executionState.ownerUserID, now, success, latencyMs, errorClass)
+	// 喵~防御：样本与状态都先累积到请求级聚合器，收尾一次性落库，避免每尝试各写一次喵。
+	executionState.probeAggregate.recordSample(perfmetrics.Sample{Model: probeModelName, Group: perfmetrics.EntityProbeGroupSelf, LatencyMs: latencyMs, Success: success, TtftMs: extras.TtftMs, HasTtft: extras.HasTtft, OutputTokens: extras.OutputTokens, GenerationMs: extras.GenerationMs, CacheHit: extras.CacheHit, CacheSample: extras.CacheSample, CachedTokens: extras.CachedTokens, InputTokens: extras.InputTokens, CacheCreation5mTokens: extras.CacheCreation5mTokens, CacheCreation1hTokens: extras.CacheCreation1hTokens})
+	executionState.probeAggregate.record(model.EntityProbeScopeVirtualCandidate, int64(candidateID), int64(executionState.virtualModelID), executionState.ownerUserID, time.Now().Unix(), success, latencyMs, errorClass)
 }
 
 // recordVirtualModelProbeSuccess 记录一次虚拟模型成功调用的候选与整体探测样本，并携带 usage/TTFT 喵。
@@ -1379,9 +1544,8 @@ func RecordVirtualModelOverallProbe(c *gin.Context, success bool, errorClass str
 	if success {
 		extras = executionState.successExtras
 	}
-	perfmetrics.RecordEntityProbe(overallProbeKey, latencyMs, success, extras)
-	now := time.Now().Unix()
-	_ = model.RecordEntityProbeCounted(model.EntityProbeScopeVirtual, int64(executionState.virtualModelID), 0, executionState.ownerUserID, now, success, latencyMs, errorClass)
+	executionState.probeAggregate.recordSample(perfmetrics.Sample{Model: overallProbeKey, Group: perfmetrics.EntityProbeGroupSelf, LatencyMs: latencyMs, Success: success, TtftMs: extras.TtftMs, HasTtft: extras.HasTtft, OutputTokens: extras.OutputTokens, GenerationMs: extras.GenerationMs, CacheHit: extras.CacheHit, CacheSample: extras.CacheSample, CachedTokens: extras.CachedTokens, InputTokens: extras.InputTokens, CacheCreation5mTokens: extras.CacheCreation5mTokens, CacheCreation1hTokens: extras.CacheCreation1hTokens})
+	executionState.probeAggregate.record(model.EntityProbeScopeVirtual, int64(executionState.virtualModelID), 0, executionState.ownerUserID, time.Now().Unix(), success, latencyMs, errorClass)
 }
 
 // recordCustomCandidateFailureProbe 记录自定义候选失败及其引用上游模型的失败样本喵。
