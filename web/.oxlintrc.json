@@ -127,6 +127,9 @@
           "getSiteSectionContent",
           "getSiteSectionMeta",
           "getUsageLogsSectionNavItems",
+          "getVirtualModelSectionNavItems",
+          "getVirtualModelSectionContent",
+          "getVirtualModelSectionMeta",
           "isUsageLogsSectionId",
           "useSuppressSettingsSectionHeader"
         ]

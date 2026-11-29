@@ -26,6 +26,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	virtualmodelservice "github.com/QuantumNous/new-api/service/virtualmodel"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/virtual_model_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -634,8 +635,9 @@ func handleVirtualModelRequest(c *gin.Context, modelRequest *ModelRequest) bool 
 		currentCandidateStartedAt: time.Now(),
 		// 上游尝试预算：候选数 × 规则重试 × 循环轮 × 原生重试会相乘成数千次尝试，
 		// 必须在请求级设硬上限，否则低配机被重试风暴打崩喵。
+		// 上限取系统设置值，管理员可在「Virtual Models」设置分类内调整喵。
 		upstreamAttemptBudgetEnabled: true,
-		upstreamAttemptsRemaining:    maxVirtualModelUpstreamAttempts,
+		upstreamAttemptsRemaining:    virtual_model_setting.GetUpstreamAttemptLimit(),
 	}
 	common.SetContextKey(c, constant.ContextKeyVirtualModelExecutionState, executionState)
 	// 虚拟模型请求进入虚拟层的时刻写入 context，供日志/候选序列耗时改请求级口径（所有候选时间总和）喵。
@@ -855,9 +857,9 @@ func AdvanceVirtualModelAfterNativeFailure(c *gin.Context, nativeError *types.Ne
 	return decision
 }
 
-// maxVirtualModelUpstreamAttempts 限制单次虚拟模型请求可发起的上游尝试总次数喵。
-// 候选数、失败规则重试、原生渠道重试与循环轮次相乘可达数千次；
-// 每次尝试都要付一次网络+计费+DB 成本，必须用请求级预算把乘积压成常量喵。
+// maxVirtualModelUpstreamAttempts 是单次虚拟模型请求可发起的上游尝试总次数上限的**回退值**喵。
+// 实际生效值由系统设置 VirtualModelUpstreamAttemptLimit 提供（见 virtual_model_setting 包）；
+// 这里只保留常量用于默认值对齐与既有测试引用喵。
 const maxVirtualModelUpstreamAttempts = 32
 
 // ConsumeVirtualModelUpstreamAttempt 在真正发起一次上游分发前扣减请求级尝试预算喵。
