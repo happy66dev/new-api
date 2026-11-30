@@ -7500,6 +7500,10 @@
     "Choose whether this user keeps the original group rules or is restricted to an explicit list of groups.": "Choose whether this user keeps the original group rules or is restricted to an explicit list of groups.",
     "Follow global keeps the original new-api group rules. Custom only allows the groups selected below.": "Follow global keeps the original new-api group rules. Custom only allows the groups selected below.",
     "Only applies in Custom mode. Leaving it empty allows the virtual model and user upstream groups only.": "Only applies in Custom mode. Leaving it empty allows the virtual model and user upstream groups only.",
-    "Controls which rules decide a user group access when the user does not override it. Custom mode only allows the groups selected on each user page.": "Controls which rules decide a user group access when the user does not override it. Custom mode only allows the groups selected on each user page."
+    "Controls which rules decide a user group access when the user does not override it. Custom mode only allows the groups selected on each user page.": "Controls which rules decide a user group access when the user does not override it. Custom mode only allows the groups selected on each user page.",
+    "Execution Limits": "Execution Limits",
+    "Maximum upstream attempts per request": "Maximum upstream attempts per request",
+    "Hard cap on how many upstream calls one virtual-model request may make. Candidate count, failure-rule retries, loop rounds and native channel retries multiply together, so without a cap a single request can trigger thousands of upstream attempts and exhaust a small server. Default 32. Lowering it cuts load and latency but may reduce the success rate for badly degraded upstreams.": "Hard cap on how many upstream calls one virtual-model request may make. Candidate count, failure-rule retries, loop rounds and native channel retries multiply together, so without a cap a single request can trigger thousands of upstream attempts and exhaust a small server. Default 32. Lowering it cuts load and latency but may reduce the success rate for badly degraded upstreams.",
+    "Save virtual model settings": "Save virtual model settings"
   }
 }

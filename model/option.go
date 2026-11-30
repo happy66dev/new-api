@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/playground_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/QuantumNous/new-api/setting/virtual_model_setting"
 	"gorm.io/gorm"
 )
 
@@ -191,6 +192,8 @@ func InitOptionMap() {
 	common.OptionMap["VirtualModelEnabled"] = "true"
 	// 虚拟模型失败重试最低间隔默认 1 秒，与历史指数退避起点一致，升级后不会突变喵。
 	common.OptionMap[VirtualModelRetryMinIntervalSecondsOptionKey] = strconv.Itoa(DefaultVirtualModelRetryMinIntervalSeconds)
+	// 虚拟模型单请求上游尝试预算：默认值与引入预算时的硬编码常量一致，升级后行为不变喵。
+	common.OptionMap[virtual_model_setting.VirtualModelUpstreamAttemptLimitOptionKey] = strconv.Itoa(virtual_model_setting.GetUpstreamAttemptLimit())
 	// 用户上游模型总开关与共享开关默认开启，保证升级后既有自建/共享功能不回归喵。
 	common.OptionMap[UserUpstreamEnabledKey] = "true"
 	common.OptionMap[UserUpstreamSharingEnabledKey] = "true"
@@ -323,6 +326,9 @@ func validateOptionValue(key string, value string) error {
 	}
 	if key == "MaxTokenAutoGroups" {
 		return setting.ValidateMaxTokenAutoGroups(value)
+	}
+	if key == virtual_model_setting.VirtualModelUpstreamAttemptLimitOptionKey {
+		return virtual_model_setting.ValidateUpstreamAttemptLimit(value)
 	}
 	if key == "global.effort_model_routes" {
 		return model_setting.ValidateEffortModelRoutes(value)
@@ -612,6 +618,8 @@ func updateOptionMap(key string, value string) (err error) {
 		setting.AutoGroupDescription = value
 	case "MaxTokenAutoGroups":
 		err = setting.UpdateMaxTokenAutoGroups(value)
+	case virtual_model_setting.VirtualModelUpstreamAttemptLimitOptionKey:
+		err = virtual_model_setting.UpdateUpstreamAttemptLimit(value)
 	case "SupportMessageLimit":
 		common.SupportMessageLimit, _ = strconv.Atoi(value)
 	case "CustomCallbackAddress":

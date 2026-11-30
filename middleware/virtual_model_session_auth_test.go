@@ -41,7 +41,12 @@ func TestHandleVirtualModelRequestSessionAuth(t *testing.T) {
 	testDB := newSessionVirtualModelTestDB(t)
 	oldDB := model.DB
 	model.DB = testDB
-	defer func() { model.DB = oldDB }()
+	// 执行快照缓存是进程级的，换库测试必须重置，否则会命中上一个测试留下的快照喵。
+	model.ResetVirtualModelExecutionSnapshotCache()
+	defer func() {
+		model.DB = oldDB
+		model.ResetVirtualModelExecutionSnapshotCache()
+	}()
 	// 虚拟模型功能开关默认关闭，测试期间显式开启；OptionMap 可能尚未初始化需先建表喵。
 	if common.OptionMap == nil {
 		common.OptionMap = map[string]string{}

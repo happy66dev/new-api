@@ -749,6 +749,8 @@ func ImportVirtualModelShareCode(c *gin.Context) {
 		virtualModelShareUnavailable(c, transactionError)
 		return
 	}
+	// 导入成功即产生新的候选链：清一次缓存，避免同编号模型的历史快照被复用喵。
+	model.InvalidateVirtualModelExecutionSnapshot(createdModelID)
 	common.ApiSuccess(c, gin.H{
 		"id":                       createdModelID,
 		"normalized_name":          normalizedName,

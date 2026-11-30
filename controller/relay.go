@@ -333,6 +333,12 @@ candidateRelayLoop:
 
 		for ; ; retryParam.IncreaseRetry() {
 			relayInfo.RetryIndex = retryParam.GetRetry()
+			// 请求级上游尝试预算：候选数 × 规则重试 × 循环轮 × 原生重试会相乘成数千次尝试，
+			// 每次都要付网络+计费+DB 成本；预算耗尽即停止重试，保留最后一次真实上游错误喵。
+			if !middleware.ConsumeVirtualModelUpstreamAttempt(c) {
+				logger.LogWarn(c.Request.Context(), fmt.Sprintf("virtual model upstream attempt budget exhausted: model=%s attempts=%d", relayInfo.OriginModelName, middleware.VirtualModelUpstreamAttemptsUsed(c)))
+				break
+			}
 			channel, channelErr := getChannel(c, relayInfo, retryParam)
 			if channelErr != nil {
 				logger.LogError(c, channelErr.Error())
@@ -397,15 +403,9 @@ candidateRelayLoop:
 			if multiKeyRuleMatched {
 				usingKey := common.GetContextKeyString(c, constant.ContextKeyChannelKey)
 				model.UpdateChannelStatus(channel.Id, usingKey, common.ChannelStatusAutoDisabled, newAPIError.ErrorWithStatusCode())
-				if channel.ChannelInfo.MultiKeyStatusList == nil {
-					channel.ChannelInfo.MultiKeyStatusList = make(map[int]int)
-				}
-				for index, key := range channel.GetKeys() {
-					if key == usingKey {
-						channel.ChannelInfo.MultiKeyStatusList[index] = common.ChannelStatusAutoDisabled
-						break
-					}
-				}
+				// 缓存模式下 channel 是并发请求共享的指针，这里必须在锁内登记禁用，
+				// 否则会与 GetNextEnabledKey 的读并发而触发不可 recover 的 map 竞态崩溃喵。
+				model.MarkChannelKeyDisabled(channel, usingKey, common.ChannelStatusAutoDisabled)
 			}
 
 			// 上游给 processChannelError 增加了 relayInfo 参数（多 key / 渠道亲和诊断需要）喵。

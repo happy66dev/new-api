@@ -69,8 +69,6 @@ const defaultModelSettings: ModelSettings = {
   GroupDefaultModel: '{}',
   GroupRetryTimes: '{}',
   RetryTimes: 0,
-  // 虚拟模型失败重试最低间隔，单位：秒，后端默认值同为 1 秒喵。
-  VirtualModelRetryMinIntervalSeconds: 1,
   ChannelDisableThreshold: '',
   AutomaticDisableChannelEnabled: false,
   AutomaticEnableChannelEnabled: false,

@@ -143,3 +143,107 @@ func TestRecordVirtualModelCustomFailureThreshold(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, reached)
 }
+
+// setupSnapshotCacheTest 构造一个独立内存库并把包级 DB 指过去，供快照缓存用例使用喵。
+func setupSnapshotCacheTest(t *testing.T) {
+	t.Helper()
+	database, openError := gorm.Open(sqlite.Open("file:virtual-model-snapshot-cache-test?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, openError)
+	require.NoError(t, database.AutoMigrate(&VirtualModelCandidate{}, &VirtualModelInternalCandidate{}, &VirtualModelCustomCandidate{}, &VirtualModelFailureRule{}, &VirtualModelGlobalFailureRule{}))
+	previous := DB
+	DB = database
+	ResetVirtualModelExecutionSnapshotCache()
+	t.Cleanup(func() {
+		DB = previous
+		ResetVirtualModelExecutionSnapshotCache()
+		sqlDatabase, closeError := database.DB()
+		if closeError == nil {
+			_ = sqlDatabase.Close()
+		}
+	})
+}
+
+// TestVirtualModelExecutionSnapshotCacheReuse 验证同一虚拟模型的连续读取只回源一次，且返回深拷贝喵。
+func TestVirtualModelExecutionSnapshotCacheReuse(t *testing.T) {
+	setupSnapshotCacheTest(t)
+
+	candidate := VirtualModelCandidate{VirtualModelID: 401, StableOrder: 0, SourceType: VirtualModelSourceInternal, Enabled: true, TimeoutSeconds: 30}
+	require.NoError(t, DB.Create(&candidate).Error)
+	upstreamModelID := int64(77)
+	require.NoError(t, DB.Create(&VirtualModelInternalCandidate{CandidateID: candidate.ID, GroupName: "default", RealModelName: "gpt-cache"}).Error)
+	// 直接用候选快照表写入带 UpstreamModelID 的自定义候选，覆盖指针深拷贝路径喵。
+	customCandidate := VirtualModelCandidate{VirtualModelID: 401, StableOrder: 1, SourceType: VirtualModelSourceCustom, Enabled: true, TimeoutSeconds: 30}
+	require.NoError(t, DB.Create(&customCandidate).Error)
+	require.NoError(t, DB.Create(&VirtualModelCustomCandidate{CandidateID: customCandidate.ID, RealModelName: "custom-cache", UpstreamModelID: &upstreamModelID}).Error)
+
+	recorder := withStatementRecorder(t)
+	first, firstError := GetVirtualModelExecutionSnapshot(401)
+	require.NoError(t, firstError)
+	firstQueries := recorder.countPrefix("SELECT") + recorder.countPrefix("BEGIN")
+	require.Positive(t, firstQueries, "首次读取必须回源")
+
+	// 第二次读取应完全命中缓存：不再产生任何语句喵。
+	recorder.reset()
+	second, secondError := GetVirtualModelExecutionSnapshot(401)
+	require.NoError(t, secondError)
+	require.Zero(t, recorder.countPrefix("SELECT"))
+	require.Zero(t, recorder.countPrefix("BEGIN"))
+	require.Len(t, second.Candidates, 2)
+
+	// 深拷贝：改写第一次结果不得影响第二次结果喵。
+	first.Candidates[0].RealModelName = "mutated"
+	require.NotEqual(t, "mutated", second.Candidates[0].RealModelName)
+	// 指针字段也必须各自独立喵。
+	for index := range first.Candidates {
+		if first.Candidates[index].UpstreamModelID != nil {
+			*first.Candidates[index].UpstreamModelID = 999
+		}
+	}
+	for index := range second.Candidates {
+		if second.Candidates[index].UpstreamModelID != nil {
+			require.Equal(t, int64(77), *second.Candidates[index].UpstreamModelID)
+		}
+	}
+}
+
+// TestVirtualModelExecutionSnapshotCacheInvalidation 验证失效后立即回源并读到新配置喵。
+func TestVirtualModelExecutionSnapshotCacheInvalidation(t *testing.T) {
+	setupSnapshotCacheTest(t)
+
+	candidate := VirtualModelCandidate{VirtualModelID: 402, StableOrder: 0, SourceType: VirtualModelSourceInternal, Enabled: true, TimeoutSeconds: 30}
+	require.NoError(t, DB.Create(&candidate).Error)
+	require.NoError(t, DB.Create(&VirtualModelInternalCandidate{CandidateID: candidate.ID, GroupName: "default", RealModelName: "before-invalidate"}).Error)
+
+	warmed, warmError := GetVirtualModelExecutionSnapshot(402)
+	require.NoError(t, warmError)
+	require.Equal(t, "before-invalidate", warmed.Candidates[0].RealModelName)
+
+	require.NoError(t, DB.Model(&VirtualModelInternalCandidate{}).Where("candidate_id = ?", candidate.ID).Update("real_model_name", "after-invalidate").Error)
+	// 未失效前仍读旧值（缓存语义）喵。
+	stale, staleError := GetVirtualModelExecutionSnapshot(402)
+	require.NoError(t, staleError)
+	require.Equal(t, "before-invalidate", stale.Candidates[0].RealModelName)
+
+	InvalidateVirtualModelExecutionSnapshot(402)
+	fresh, freshError := GetVirtualModelExecutionSnapshot(402)
+	require.NoError(t, freshError)
+	require.Equal(t, "after-invalidate", fresh.Candidates[0].RealModelName)
+}
+
+// TestVirtualModelExecutionSnapshotCacheIsolatesModels 验证缓存按模型编号隔离，不跨模型串数据喵。
+func TestVirtualModelExecutionSnapshotCacheIsolatesModels(t *testing.T) {
+	setupSnapshotCacheTest(t)
+
+	for modelID, modelName := range map[int]string{501: "model-a", 502: "model-b"} {
+		candidate := VirtualModelCandidate{VirtualModelID: modelID, StableOrder: 0, SourceType: VirtualModelSourceInternal, Enabled: true, TimeoutSeconds: 30}
+		require.NoError(t, DB.Create(&candidate).Error)
+		require.NoError(t, DB.Create(&VirtualModelInternalCandidate{CandidateID: candidate.ID, GroupName: "default", RealModelName: modelName}).Error)
+	}
+
+	first, firstError := GetVirtualModelExecutionSnapshot(501)
+	require.NoError(t, firstError)
+	second, secondError := GetVirtualModelExecutionSnapshot(502)
+	require.NoError(t, secondError)
+	require.Equal(t, "model-a", first.Candidates[0].RealModelName)
+	require.Equal(t, "model-b", second.Candidates[0].RealModelName)
+}

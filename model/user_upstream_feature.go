@@ -125,6 +125,11 @@ func SetUserUpstreamFeatureOption(key string, value string) error {
 	common.OptionMap[UserUpstreamEnabledKey] = strconv.FormatBool(newMasterOn)
 	common.OptionMap[UserUpstreamSharingEnabledKey] = strconv.FormatBool(newSharingOn)
 	common.OptionMapRWMutex.Unlock()
+	// 关闭总开关或共享会改写虚拟模型的候选引用，但被改写的模型集合在事务内难以廉价枚举，
+	// 这里直接清空全部执行快照缓存：这是低频控制面操作，代价可接受且不会漏失效喵。
+	if masterDisabling || sharingDisabling {
+		InvalidateAllVirtualModelExecutionSnapshots()
+	}
 	return nil
 }
 

@@ -7500,6 +7500,10 @@
     "Choose whether this user keeps the original group rules or is restricted to an explicit list of groups.": "選擇該使用者繼續沿用原有分組規則，或只允許存取下方勾選的分組。",
     "Follow global keeps the original new-api group rules. Custom only allows the groups selected below.": "跟隨全域設定時沿用原 new-api 的分組規則；選擇僅使用新的分組管理時只允許存取下方勾選的分組。",
     "Only applies in Custom mode. Leaving it empty allows the virtual model and user upstream groups only.": "僅在「僅使用新的分組管理」模式下生效。留空表示只允許虛擬模型分組與自訂上游分組。",
-    "Controls which rules decide a user group access when the user does not override it. Custom mode only allows the groups selected on each user page.": "決定使用者未單獨設定時依哪套規則判定分組權限。選擇「僅使用新的分組管理」時，只允許存取各使用者頁中勾選的分組。"
+    "Controls which rules decide a user group access when the user does not override it. Custom mode only allows the groups selected on each user page.": "決定使用者未單獨設定時依哪套規則判定分組權限。選擇「僅使用新的分組管理」時，只允許存取各使用者頁中勾選的分組。",
+    "Execution Limits": "執行限制",
+    "Maximum upstream attempts per request": "單次請求最大上游嘗試次數",
+    "Hard cap on how many upstream calls one virtual-model request may make. Candidate count, failure-rule retries, loop rounds and native channel retries multiply together, so without a cap a single request can trigger thousands of upstream attempts and exhaust a small server. Default 32. Lowering it cuts load and latency but may reduce the success rate for badly degraded upstreams.": "單次虛擬模型請求允許發起的上游呼叫次數硬上限。候選數量、失敗規則重試、迴圈輪次與原生通道重試會相乘，若不設上限，一次請求可能觸發數千次上游嘗試並拖垮低配伺服器。預設 32。調低可降低負載與延遲，但上游大面積故障時成功率可能下降。",
+    "Save virtual model settings": "儲存虛擬模型設定"
   }
 }

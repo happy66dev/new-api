@@ -315,8 +315,6 @@ export type ModelSettings = {
   GroupDefaultModel: string
   GroupRetryTimes: string
   RetryTimes: number
-  /** 虚拟模型失败重试的最低等待间隔，单位：秒喵。 */
-  VirtualModelRetryMinIntervalSeconds: number
   ChannelDisableThreshold: string
   AutomaticDisableChannelEnabled: boolean
   AutomaticEnableChannelEnabled: boolean
@@ -511,6 +509,13 @@ export type OperationsSettings = {
   'perf_metrics_setting.flush_interval': number
   'perf_metrics_setting.bucket_time': 'hour' | 'minute' | '5min'
   'perf_metrics_setting.retention_days': number
+}
+
+export type VirtualModelSettings = {
+  /** 虚拟模型失败重试的最低等待间隔，单位：秒喵。 */
+  VirtualModelRetryMinIntervalSeconds: number
+  /** 虚拟模型单请求允许发起的上游调用次数上限，单位：次喵。 */
+  VirtualModelUpstreamAttemptLimit: number
 }
 
 export type SecuritySettings = {

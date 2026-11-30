@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/QuantumNous/new-api/model"
 	relaykitypes "github.com/QuantumNous/new-api/relaykit/types"
@@ -257,11 +258,43 @@ func candidateFailureRuleMatches(rule model.VirtualModelFailureRule, failure Can
 		return true
 	}
 	// 喵~防御：数据库中的正则可能因历史错误配置而失效，失效规则只能视为不匹配喵。
-	compiledPattern, compileError := regexp.Compile(bodyPattern)
-	if compileError != nil {
+	compiledPattern := compileFailureBodyPattern(bodyPattern)
+	if compiledPattern == nil {
 		return false
 	}
-	return compiledPattern.MatchString(failure.BodyPreview)
+	return compiledPattern.MatchString(failureRuleMatchBody(failure.BodyPreview))
+}
+
+// failureRuleBodyScanLimit 限制失败规则正则实际扫描的响应体字节数。
+// 上游错误文本总出现在响应体开头，而一次 64 KiB 大小写不敏感匹配实测约 8-10ms，
+// 会被"规则数 × 尝试次数"放大成秒级 CPU 占用，因此只扫描前 4 KiB喵。
+const failureRuleBodyScanLimit = 4 * 1024
+
+// failureRulePatternCache 缓存已编译的失败规则正则，避免每次失败对每条规则重复编译喵。
+// 非法模式缓存为 nil 表示"永不匹配"，防止坏配置被反复编译喵。
+var failureRulePatternCache sync.Map // map[string]*regexp.Regexp
+
+// compileFailureBodyPattern 返回缓存中的已编译正则；非法模式返回 nil 并缓存该结果喵。
+func compileFailureBodyPattern(bodyPattern string) *regexp.Regexp {
+	if cached, found := failureRulePatternCache.Load(bodyPattern); found {
+		compiledPattern, _ := cached.(*regexp.Regexp)
+		return compiledPattern
+	}
+	compiledPattern, compileError := regexp.Compile(bodyPattern)
+	if compileError != nil {
+		compiledPattern = nil
+	}
+	// 并发写入同一模式是良性的：两者编译结果等价喵。
+	failureRulePatternCache.Store(bodyPattern, compiledPattern)
+	return compiledPattern
+}
+
+// failureRuleMatchBody 截取参与正则匹配的受限响应体前缀喵。
+func failureRuleMatchBody(bodyPreview string) string {
+	if len(bodyPreview) <= failureRuleBodyScanLimit {
+		return bodyPreview
+	}
+	return bodyPreview[:failureRuleBodyScanLimit]
 }
 
 // candidateFreezeSeconds 综合规则固定时长、响应体字段解析与上游 Retry-After 三者取安全有效值喵。

@@ -204,3 +204,82 @@ func TestResolveActivatedCandidateDecisionRoutesUserUpstreamToPassthrough(t *tes
 	require.True(t, decision.CustomCandidateCommitted)
 	require.Equal(t, http.StatusNotFound, recorder.Code)
 }
+
+// TestVirtualModelUpstreamAttemptBudgetBoundsRetries 验证请求级尝试预算把"配置乘积"压成固定上限喵。
+// 候选配置 MaxRetries=2、循环 100 轮时，若无预算最坏可跑到数百次尝试；预算生效后必须停在预算值喵。
+func TestVirtualModelUpstreamAttemptBudgetBoundsRetries(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	retryRules := map[int][]model.VirtualModelFailureRule{
+		71: {{HTTPStatus: http.StatusServiceUnavailable, Action: model.VirtualModelActionRetry}},
+	}
+	executionState := newNativeFailureTestState(retryRules)
+	executionState.loopEnabled = true
+	executionState.maximumLoopRounds = 100
+	executionState.upstreamAttemptBudgetEnabled = true
+	executionState.upstreamAttemptsRemaining = 2
+	ctx := newNativeFailureTestContext(executionState)
+
+	// 预算未耗尽前仍允许重试当前候选喵。
+	require.True(t, ConsumeVirtualModelUpstreamAttempt(ctx))
+	require.True(t, ConsumeVirtualModelUpstreamAttempt(ctx))
+	require.False(t, ConsumeVirtualModelUpstreamAttempt(ctx))
+	require.Equal(t, 2, VirtualModelUpstreamAttemptsUsed(ctx))
+
+	// 预算耗尽后既不重试当前候选，也不允许回链首，避免把循环轮数再乘一遍喵。
+	decision := AdvanceVirtualModelAfterNativeFailure(ctx, newNativeFailureTestError())
+	require.False(t, decision.RetryCurrentCandidate)
+	require.False(t, decision.NextCandidateActivated)
+}
+
+// TestConsumeVirtualModelUpstreamAttemptPermissiveWithoutBudget 验证非虚拟请求与零值状态都不受预算约束喵。
+func TestConsumeVirtualModelUpstreamAttemptPermissiveWithoutBudget(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// 无执行状态：普通 relay 路径必须逐字节保持原有重试语义喵。
+	plainContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+	require.True(t, ConsumeVirtualModelUpstreamAttempt(plainContext))
+	require.Equal(t, 0, VirtualModelUpstreamAttemptsUsed(plainContext))
+
+	// 有状态但未启用预算（例如既有单测直接构造的状态）：同样不限制喵。
+	unbudgeted := newNativeFailureTestState(nil)
+	unbudgetedContext := newNativeFailureTestContext(unbudgeted)
+	for range 5 {
+		require.True(t, ConsumeVirtualModelUpstreamAttempt(unbudgetedContext))
+	}
+	require.False(t, virtualModelUpstreamAttemptsExhausted(unbudgetedContext))
+}
+
+// TestAppendVirtualModelCandidateAttemptCapsErrorBody 验证候选尝试记录的错误正文受单条与请求级总预算双重约束喵。
+func TestAppendVirtualModelCandidateAttemptCapsErrorBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	executionState := newNativeFailureTestState(nil)
+	ctx := newNativeFailureTestContext(executionState)
+	attempts := make([]model.VirtualModelCandidateAttemptRecord, 0, 8)
+	common.SetContextKey(ctx, constant.ContextKeyVirtualCandidateAttempts, &attempts)
+
+	// 单条超限：正文被截断到 4096 字节，计费对账字段不受影响喵。
+	appendVirtualModelCandidateAttempt(ctx, model.VirtualModelCandidateAttemptRecord{
+		Seq:       1,
+		Quota:     123,
+		ErrorBody: strings.Repeat("x", 64*1024),
+	})
+	require.Len(t, attempts, 1)
+	require.Len(t, attempts[0].ErrorBody, virtualModelAttemptErrorBodyLimit)
+	require.Equal(t, 123, attempts[0].Quota)
+
+	// 请求级总预算：累计超过上限后新记录只保留状态码与错误分类喵。
+	for seq := 2; seq <= 70; seq++ {
+		appendVirtualModelCandidateAttempt(ctx, model.VirtualModelCandidateAttemptRecord{
+			Seq:          seq,
+			ErrorBody:    strings.Repeat("y", virtualModelAttemptErrorBodyLimit),
+			StatusCode:   http.StatusServiceUnavailable,
+			ErrorMessage: "upstream_server_error",
+		})
+	}
+	// 尝试条数必须完整保留，只丢弃超出预算的正文喵。
+	require.Len(t, attempts, 70)
+	require.LessOrEqual(t, executionState.attemptErrorBodyBytes, virtualModelAttemptErrorBodyTotalLimit)
+	require.Empty(t, attempts[69].ErrorBody)
+	require.Equal(t, http.StatusServiceUnavailable, attempts[69].StatusCode)
+	require.Equal(t, "upstream_server_error", attempts[69].ErrorMessage)
+	require.NotEmpty(t, attempts[0].ErrorBody)
+}

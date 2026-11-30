@@ -34,6 +34,7 @@ import { getModelsSectionNavItems } from '@/features/system-settings/models/sect
 import { getOperationsSectionNavItems } from '@/features/system-settings/operations/section-registry.tsx'
 import { getSecuritySectionNavItems } from '@/features/system-settings/security/section-registry.tsx'
 import { getSiteSectionNavItems } from '@/features/system-settings/site/section-registry.tsx'
+import { getVirtualModelSectionNavItems } from '@/features/system-settings/virtual-models/section-registry.tsx'
 
 import type { NavGroup, SidebarView } from '../types'
 
@@ -69,6 +70,11 @@ function getSystemSettingsNavGroups(t: TFunction): NavGroup[] {
           title: t('Models & Routing'),
           icon: Box,
           items: getModelsSectionNavItems(t),
+        },
+        {
+          title: t('Virtual Models'),
+          icon: Box,
+          items: getVirtualModelSectionNavItems(t),
         },
         {
           title: t('Security & Limits'),
