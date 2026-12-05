@@ -58,11 +58,21 @@ func TouchStatusCheckProbePassiveActivity(group string, timestamp int64) error {
 	if group == "" || timestamp <= 0 {
 		return nil
 	}
-	return DB.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "group"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			"last_passive_at": gorm.Expr("CASE WHEN last_passive_at < ? THEN ? ELSE last_passive_at END", timestamp, timestamp),
-		}),
+	// PostgreSQL 会把 ON CONFLICT DO UPDATE 里未限定的旧列判为歧义（SQLSTATE 42702），
+	// 且该错误在计划分析阶段抛出，表里没有行也照样失败，因此改用「UPDATE → 缺失则 INSERT」喵。
+	session := DB.Session(&gorm.Session{SkipDefaultTransaction: true})
+	updated := session.Model(&StatusCheckProbeState{}).
+		Where(commonGroupCol+" = ?", group).
+		Update("last_passive_at", gorm.Expr("CASE WHEN last_passive_at < ? THEN ? ELSE last_passive_at END", timestamp, timestamp))
+	if updated.Error != nil {
+		return updated.Error
+	}
+	if updated.RowsAffected > 0 {
+		return nil
+	}
+	return session.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "group"}},
+		DoNothing: true,
 	}).Create(&StatusCheckProbeState{
 		Group:         group,
 		LastPassiveAt: timestamp,
@@ -76,14 +86,26 @@ func RecordStatusCheckProbeResult(group string, timestamp int64) error {
 	if group == "" || timestamp <= 0 {
 		return nil
 	}
-	return DB.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "group"}},
-		DoUpdates: clause.Assignments(map[string]any{
+	// 同一 42702 缺陷：旧列未限定引用在 PostgreSQL 上不可用，改为「UPDATE → 缺失则 INSERT」喵。
+	// 另外把"上次探测前是否有真实请求"的比较放在 UPDATE 里，避免 CASE 依赖同一语句内的赋值顺序喵。
+	session := DB.Session(&gorm.Session{SkipDefaultTransaction: true})
+	updated := session.Model(&StatusCheckProbeState{}).
+		Where(commonGroupCol+" = ?", group).
+		Updates(map[string]any{
 			"last_probe_at": timestamp,
 			"consecutive_probe_count": gorm.Expr(
 				"CASE WHEN last_passive_at > last_probe_at THEN 1 ELSE consecutive_probe_count + 1 END",
 			),
-		}),
+		})
+	if updated.Error != nil {
+		return updated.Error
+	}
+	if updated.RowsAffected > 0 {
+		return nil
+	}
+	return session.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "group"}},
+		DoNothing: true,
 	}).Create(&StatusCheckProbeState{
 		Group:                 group,
 		LastProbeAt:           timestamp,
