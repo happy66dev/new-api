@@ -289,3 +289,83 @@ func TestRecordVirtualModelInternalFailureConcurrentTrips(t *testing.T) {
 	require.LessOrEqual(t, stored.ConsecutiveFails, threshold-1)
 	require.GreaterOrEqual(t, tripCount.Load(), int64(concurrency/threshold))
 }
+
+// TestUpsertVirtualModelInternalFreezeStateStatementShape 验证冻结写入不再使用 ON CONFLICT DO UPDATE 引用旧列喵。
+// PostgreSQL 会把 DO UPDATE 里未限定的旧列判为歧义（42702），且在计划分析阶段抛出，
+// 表里没有行也照样失败；这里断言实现只发出普通 UPDATE 与 DoNothing 插入，从结构上排除该形态喵。
+func TestUpsertVirtualModelInternalFreezeStateStatementShape(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.AutoMigrate(&VirtualModelInternalFreezeState{}))
+	truncateTables(t)
+
+	recorder := withStatementRecorder(t)
+	// 首次写入：行不存在 → 1 条 UPDATE（0 行）+ 1 条 INSERT，不得出现 DO UPDATE 喵。
+	require.NoError(t, UpsertVirtualModelInternalFreezeState(7, 31, 2000, "rate_limited", 1000))
+	require.Equal(t, 1, recorder.countPrefix("UPDATE"))
+	require.Equal(t, 1, recorder.countPrefix("INSERT"))
+	require.False(t, recorder.containsSubstring("DO UPDATE"))
+	require.Zero(t, recorder.countPrefix("BEGIN"))
+	require.Zero(t, recorder.containsSubstring("FOR UPDATE"))
+
+	// 行已存在：只发 1 条 UPDATE，不再插入喵。
+	recorder.reset()
+	require.NoError(t, UpsertVirtualModelInternalFreezeState(7, 31, 3000, "upstream_server_error", 1001))
+	require.Equal(t, 1, recorder.countPrefix("UPDATE"))
+	require.Zero(t, recorder.countPrefix("INSERT"))
+	require.False(t, recorder.containsSubstring("DO UPDATE"))
+
+	var stored VirtualModelInternalFreezeState
+	require.NoError(t, DB.Where("owner_user_id = ? AND candidate_id = ?", 7, 31).First(&stored).Error)
+	require.Equal(t, int64(3000), stored.FrozenUntil)
+	require.Equal(t, 2, stored.ConsecutiveFails)
+	require.Equal(t, "upstream_server_error", stored.LastFailureClass)
+}
+
+// TestUpsertVirtualModelCustomFreezeStateStatementShape 验证自定义候选冻结写入采用同一形态喵。
+func TestUpsertVirtualModelCustomFreezeStateStatementShape(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.AutoMigrate(&VirtualModelCustomFreezeState{}))
+	truncateTables(t)
+
+	recorder := withStatementRecorder(t)
+	require.NoError(t, UpsertVirtualModelCustomFreezeState(7, "digest-shape", 2000, "rate_limited", 1000))
+	require.Equal(t, 1, recorder.countPrefix("UPDATE"))
+	require.Equal(t, 1, recorder.countPrefix("INSERT"))
+	require.False(t, recorder.containsSubstring("DO UPDATE"))
+
+	// 较短冻结不得覆盖较长冻结，计数递增喵。
+	recorder.reset()
+	require.NoError(t, UpsertVirtualModelCustomFreezeState(7, "digest-shape", 1500, "upstream_client_error", 1001))
+	require.Equal(t, 1, recorder.countPrefix("UPDATE"))
+	require.Zero(t, recorder.countPrefix("INSERT"))
+
+	var stored VirtualModelCustomFreezeState
+	require.NoError(t, DB.Where("owner_user_id = ? AND identity_digest = ?", 7, "digest-shape").First(&stored).Error)
+	require.Equal(t, int64(2000), stored.FrozenUntil)
+	require.Equal(t, 2, stored.ConsecutiveFails)
+	require.Equal(t, "upstream_client_error", stored.LastFailureClass)
+}
+
+// TestUpsertVirtualModelFreezeStateConcurrentFirstInsertLosesNoIncrement 验证并发首次插入不丢增量喵。
+// 三步形态里，并发的落败方在 INSERT 命中唯一键后会回放一次 UPDATE 补回增量；
+// 这里用并发数与最终计数相等来固定该语义，回归时若删掉回放语句该断言会失败喵。
+func TestUpsertVirtualModelFreezeStateConcurrentFirstInsertLosesNoIncrement(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.AutoMigrate(&VirtualModelInternalFreezeState{}))
+	truncateTables(t)
+
+	const concurrency = 8
+	var waitGroup sync.WaitGroup
+	for index := range concurrency {
+		waitGroup.Go(func() {
+			require.NoError(t, UpsertVirtualModelInternalFreezeState(7, 32, 3000, "rate_limited", int64(1000+index)))
+		})
+	}
+	waitGroup.Wait()
+
+	var stored VirtualModelInternalFreezeState
+	require.NoError(t, DB.Where("owner_user_id = ? AND candidate_id = ?", 7, 32).First(&stored).Error)
+	// 首次插入记 1 次，其余并发尝试各自回放一次，总数必须等于并发数喵。
+	require.Equal(t, concurrency, stored.ConsecutiveFails)
+	require.Equal(t, int64(3000), stored.FrozenUntil)
+}
