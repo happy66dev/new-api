@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -14,6 +15,52 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRelayInfoFirstTokenLatencyMs(t *testing.T) {
+	// 统一时间基准：本次尝试起点 10 秒前、写响应 6 秒前、上游首帧 2 秒前喵。
+	now := time.Now()
+	attemptStart := now.Add(-10 * time.Second)
+	firstResponseAt := now.Add(-6 * time.Second)
+	upstreamFirstFrameAt := now.Add(-2 * time.Second)
+
+	// 普通流式（非伪流）：首字取写响应时刻减尝试起点喵。
+	plainInfo := &RelayInfo{StartTime: attemptStart, FirstResponseTime: firstResponseAt}
+	require.InDelta(t, 4000, plainInfo.FirstTokenLatencyMs(), 200, "非伪流首字取写响应时刻喵")
+
+	// 流转伪流：客户端首字节发生在全量回放时，首字必须取上游首帧到达喵。
+	fakeStreamInfo := &RelayInfo{
+		StartTime:                   attemptStart,
+		FirstResponseTime:           now,
+		PerfUpstreamStreamStartTime: upstreamFirstFrameAt,
+	}
+	require.InDelta(t, 8000, fakeStreamInfo.FirstTokenLatencyMs(), 200, "伪流首字必须取上游首帧，而非回放时刻喵")
+
+	// 虚拟候选 retry 复用 RelayInfo：尝试起点以 PerfAttemptStartTime 为准，避免跨 try 累加喵。
+	retryInfo := &RelayInfo{
+		StartTime:            attemptStart,
+		PerfAttemptStartTime: now.Add(-3 * time.Second),
+		FirstResponseTime:    now.Add(-1 * time.Second),
+	}
+	require.InDelta(t, 2000, retryInfo.FirstTokenLatencyMs(), 200, "首字必须以本次尝试起点计时喵")
+
+	// 上一 try 遗留的伪流窗口：字段被重置块漏清时（陈旧首帧早于本次尝试起点），
+	// 必须回退 FirstResponseTime 口径而不是引用失败 try 的首帧喵。
+	staleWindowInfo := &RelayInfo{
+		StartTime:                   attemptStart,
+		PerfAttemptStartTime:        now.Add(-3 * time.Second),
+		PerfUpstreamStreamStartTime: attemptStart.Add(-2 * time.Second),
+		FirstResponseTime:           now.Add(-1 * time.Second),
+	}
+	require.InDelta(t, 2000, staleWindowInfo.FirstTokenLatencyMs(), 200, "陈旧伪流首帧早于本次尝试起点时必须回退写响应口径喵")
+
+	// 未测到首字（写响应早于尝试起点）时返回零，由调用方回退其它口径喵。
+	noResponseInfo := &RelayInfo{StartTime: attemptStart, FirstResponseTime: attemptStart.Add(-time.Second)}
+	require.Zero(t, noResponseInfo.FirstTokenLatencyMs(), "未测到首字时必须返回零喵")
+
+	// 空指针安全：不 panic 且返回零喵。
+	var nilInfo *RelayInfo
+	require.Zero(t, nilInfo.FirstTokenLatencyMs())
+}
 
 func TestRelayInfoGetFinalRequestRelayFormatPrefersExplicitFinal(t *testing.T) {
 	info := &RelayInfo{

@@ -263,10 +263,8 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 	attachQuotaSaturation(ctx, relayInfo, other)
 	// 候选级总耗时与首字（模型级口径），候选尝试序列展示该成功候选自己的耗时喵。
 	candidateUseTimeMs := time.Since(relayInfo.StartTime).Milliseconds()
-	candidateFirstByteMs := int64(0)
-	if relayInfo.HasSendResponse() {
-		candidateFirstByteMs = relayInfo.FirstResponseTime.Sub(relayInfo.StartTime).Milliseconds()
-	}
+	// 伪流下首字取上游首帧到达，其它模式取写响应时刻喵。
+	candidateFirstByteMs := relayInfo.FirstTokenLatencyMs()
 	// 虚拟模型 internal 候选成功：日志主字段（总耗时列与首字列）改请求级（所有候选时间总和），候选尝试序列保持模型级喵。
 	if timingFound, virtualElapsedMs, virtualFirstByteMs := virtualModelRequestLevelTiming(ctx, relayInfo); timingFound {
 		useTimeSeconds = int64(virtualElapsedMs / 1000)
@@ -288,9 +286,9 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		// 候选级毫秒耗时与首字耗时供虚拟模型 internal 候选尝试序列展示该候选自己的耗时喵。
 		UseTimeMs:   candidateUseTimeMs,
 		FirstByteMs: candidateFirstByteMs,
-		IsStream:         relayInfo.IsStream,
-		Group:            relayInfo.UsingGroup,
-		Other:            other,
+		IsStream:    relayInfo.IsStream,
+		Group:       relayInfo.UsingGroup,
+		Other:       other,
 	})
 }
 
@@ -367,8 +365,8 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 			AudioTokens: audioOutTokens,
 		},
 		// 计费模型名（上游口径）与最终分组（分组定制价口径）一起交给音频结算，保证倍率解析同源喵。
-		ModelName: billingModelName,
-		Group:     relayInfo.UsingGroup,
+		ModelName:  billingModelName,
+		Group:      relayInfo.UsingGroup,
 		UsePrice:   usePrice,
 		ModelRatio: modelRatio,
 		GroupRatio: groupRatio,
@@ -424,10 +422,8 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	attachQuotaSaturation(ctx, relayInfo, other)
 	// 候选级总耗时与首字（模型级口径），候选尝试序列展示该成功候选自己的耗时喵。
 	candidateUseTimeMs := time.Since(relayInfo.StartTime).Milliseconds()
-	candidateFirstByteMs := int64(0)
-	if relayInfo.HasSendResponse() {
-		candidateFirstByteMs = relayInfo.FirstResponseTime.Sub(relayInfo.StartTime).Milliseconds()
-	}
+	// 伪流下首字取上游首帧到达，其它模式取写响应时刻喵。
+	candidateFirstByteMs := relayInfo.FirstTokenLatencyMs()
 	// 虚拟模型 internal 候选成功：日志主字段（总耗时列与首字列）改请求级（所有候选时间总和），候选尝试序列保持模型级喵。
 	if timingFound, virtualElapsedMs, virtualFirstByteMs := virtualModelRequestLevelTiming(ctx, relayInfo); timingFound {
 		useTimeSeconds = int64(virtualElapsedMs / 1000)
@@ -451,9 +447,9 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		// 候选级毫秒耗时与首字耗时供虚拟模型 internal 候选尝试序列展示该候选自己的耗时喵。
 		UseTimeMs:   candidateUseTimeMs,
 		FirstByteMs: candidateFirstByteMs,
-		IsStream:         relayInfo.IsStream,
-		Group:            relayInfo.UsingGroup,
-		Other:            other,
+		IsStream:    relayInfo.IsStream,
+		Group:       relayInfo.UsingGroup,
+		Other:       other,
 	})
 	gopool.Go(func() {
 		perfmetrics.RecordRelaySample(relayInfo, true, int64(usage.CompletionTokens), usage)

@@ -926,6 +926,40 @@ func (info *RelayInfo) HasSendResponse() bool {
 	return info.FirstResponseTime.After(info.StartTime)
 }
 
+// FirstTokenLatencyMs 返回首字耗时（毫秒）：本次尝试起点到首个可信首字时刻。
+//
+// 流转伪流下客户端首字节要等整段回答缓存完才发生，与上游真实首字相差整段生成时间，
+// 因此伪流优先取 PerfUpstreamStreamStartTime（上游首帧到达）；其它模式沿用
+// FirstResponseTime（放流/写响应时刻），保持原有客户端感知口径不变喵。
+// 早于本次尝试起点的时间源视为上一 try 的陈旧打点，弃用并回退另一来源；
+// 两个来源都不可信时返回零，由调用方决定回退口径喵。
+func (info *RelayInfo) FirstTokenLatencyMs() int64 {
+	if info == nil {
+		return 0
+	}
+	// 本次尝试起点：虚拟候选 retry 复用 RelayInfo 时以 PerfAttemptStartTime 为准，避免跨 try 累加喵。
+	attemptStartTime := info.StartTime
+	if !info.PerfAttemptStartTime.IsZero() {
+		attemptStartTime = info.PerfAttemptStartTime
+	}
+	// 首字时刻逐候选守卫：早于本次尝试起点的时间源不可信（上一 try 的陈旧打点、时钟异常），
+	// 弃用该来源并回退下一优先级，而不是整体返回零喵。
+	firstTokenAt := time.Time{}
+	if info.FirstResponseTime.After(attemptStartTime) {
+		firstTokenAt = info.FirstResponseTime
+	}
+	// 流转伪流：上游首帧到达才是真实首字，客户端首字节发生在全量回放时喵。
+	if info.PerfUpstreamStreamStartTime.After(attemptStartTime) &&
+		(firstTokenAt.IsZero() || info.PerfUpstreamStreamStartTime.Before(firstTokenAt)) {
+		firstTokenAt = info.PerfUpstreamStreamStartTime
+	}
+	// 两个来源都不可信（未测到首字）时返回零，由调用方决定回退口径喵。
+	if firstTokenAt.IsZero() {
+		return 0
+	}
+	return firstTokenAt.Sub(attemptStartTime).Milliseconds()
+}
+
 type OriginTaskRef struct {
 	TaskID         string
 	UpstreamTaskID string
