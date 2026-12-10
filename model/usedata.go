@@ -12,10 +12,11 @@ import (
 
 // QuotaData 柱状图数据
 type QuotaData struct {
-	Id        int    `json:"id"`
-	UserID    int    `json:"user_id" gorm:"index;index:idx_qdt_user_created_group,priority:1"`
-	Username  string `json:"username" gorm:"index:idx_qdt_model_user_name,priority:2;size:64;default:''"`
-	ModelName string `json:"model_name" gorm:"index:idx_qdt_model_user_name,priority:1;size:64;default:''"`
+	Id       int    `json:"id"`
+	UserID   int    `json:"user_id" gorm:"index;index:idx_qdt_user_created_group,priority:1"`
+	Username string `json:"username" gorm:"index:idx_qdt_model_user_name,priority:2;size:64;default:''"`
+	// ModelName 统计模型名；宽度 128 以容纳 virtual/<名字>（最长 104 字符）与别名喵。
+	ModelName string `json:"model_name" gorm:"index:idx_qdt_model_user_name,priority:1;size:128;default:''"`
 	CreatedAt int64  `json:"created_at" gorm:"bigint;index:idx_qdt_created_at,priority:2;index:idx_qdt_user_created_group,priority:2"`
 	UseGroup  string `json:"use_group" gorm:"index;size:64;default:'';index:idx_qdt_user_created_group,priority:3"`
 	TokenID   int    `json:"token_id" gorm:"index;default:0"`
@@ -76,11 +77,20 @@ func logQuotaDataCache(quotaData *QuotaData) {
 	CacheQuotaData[key] = quotaData
 }
 
+// LogQuotaData 写入看板与排行榜的小时级统计，沿用既有前缀过滤喵。
 func LogQuotaData(params QuotaDataLogParams) {
-	// 数据看板/排行榜只统计 new-api 内部模型；
-	// 用户自带/共享上游（user/）与虚拟模型自定义上游（virtual/）一律不计入，
-	// 虚拟模型 internal 候选日志模型名为真实模型名（无前缀）仍正常计入喵。
-	if strings.HasPrefix(params.ModelName, "user/") || strings.HasPrefix(params.ModelName, "virtual/") {
+	LogQuotaDataWithScope(params, false)
+}
+
+// LogQuotaDataWithScope 写入看板与排行榜的小时级统计喵。
+// allowVirtualPrefix 为 true 时放行 virtual/ 前缀（全局虚拟模型的统计模型名），user/ 前缀始终排除喵。
+func LogQuotaDataWithScope(params QuotaDataLogParams, allowVirtualPrefix bool) {
+	// 数据看板/排行榜只统计 new-api 内部模型与全局虚拟模型；
+	// 用户自带/共享上游（user/）一律不计入，个人虚拟模型（virtual/ 前缀且未放行）也不计入喵。
+	if strings.HasPrefix(params.ModelName, "user/") {
+		return
+	}
+	if !allowVirtualPrefix && strings.HasPrefix(params.ModelName, "virtual/") {
 		return
 	}
 	// 只精确到小时

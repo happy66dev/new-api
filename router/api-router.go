@@ -37,6 +37,8 @@ func SetApiRouter(router *gin.Engine) {
 		// 模型广场里的全局虚拟模型：详情只对能访问注册地分组的登录用户开放，导入同样需要登录喵。
 		apiRouter.GET("/pricing/virtual-models/:id", middleware.UserAuth(), controller.GetGlobalVirtualModelSquareDetail)
 		apiRouter.POST("/pricing/virtual-models/:id/import", middleware.UserAuth(), controller.ImportGlobalVirtualModelFromSquare)
+		// 排行榜与统计图悬停提示用的候选命中分布：按统计模型名查询，普通用户按候选脱敏设置隐藏模型名喵。
+		apiRouter.GET("/pricing/virtual-model-distribution", middleware.UserAuth(), controller.GetGlobalVirtualModelCandidateDistribution)
 		perfMetricsRoute := apiRouter.Group("/perf-metrics")
 		perfMetricsRoute.Use(middleware.HeaderNavModulePublicOrUserAuth("pricing"))
 		{

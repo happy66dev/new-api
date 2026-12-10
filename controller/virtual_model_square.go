@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -587,7 +588,154 @@ func buildGlobalVirtualModelSquareCandidates(c *gin.Context, virtualModel *model
 	return squareCandidates, nil
 }
 
-// applyGlobalVirtualModelCandidateMask 按候选脱敏配置隐藏详情元素喵。
+// globalVirtualModelCandidateDistributionItem 描述悬停提示里单个候选的命中分布喵。
+type globalVirtualModelCandidateDistributionItem struct {
+	// Order 是候选在链上的序号，从 1 起喵。
+	Order int `json:"order"`
+	// Label 是候选显示名；被脱敏时为「候选 N」占位喵。
+	Label string `json:"label"`
+	// RequestCount 是窗口内请求数，单位：次喵。
+	RequestCount int64 `json:"request_count"`
+	// SuccessRate 是窗口内成功率，取值 0~1喵。
+	SuccessRate float64 `json:"success_rate"`
+	// AvgLatencyMs 是平均延迟，单位：毫秒喵。
+	AvgLatencyMs int64 `json:"avg_latency_ms"`
+	// Masked 标记该候选的模型名是否被脱敏喵。
+	Masked bool `json:"masked"`
+}
+
+// globalVirtualModelCandidateDistribution 描述按虚拟模型聚合时悬停提示的候选命中分布喵。
+type globalVirtualModelCandidateDistribution struct {
+	// ModelName 是统计聚合使用的模型名（别名或 virtual/<名字>）喵。
+	ModelName string `json:"model_name"`
+	// VirtualModelID 是全局虚拟模型编号喵。
+	VirtualModelID int `json:"virtual_model_id"`
+	// StatsLevel 是统计级别喵。
+	StatsLevel string `json:"stats_level"`
+	// Hours 是统计窗口小时数喵。
+	Hours int `json:"hours"`
+	// Candidates 是各候选的命中分布，按链上顺序排列喵。
+	Candidates []globalVirtualModelCandidateDistributionItem `json:"candidates"`
+}
+
+// GetGlobalVirtualModelCandidateDistribution 返回全局虚拟模型的候选命中分布，供排行榜与统计图悬停提示使用喵。
+// 输入：查询参数 model（统计模型名）与 hours（窗口小时数，默认 24）；输出：候选命中分布喵。
+// 边界条件：只有启用且在广场显示、且调用者能访问注册地分组的模型才返回；普通用户按候选脱敏设置隐藏模型名喵。
+func GetGlobalVirtualModelCandidateDistribution(c *gin.Context) {
+	requestedModelName := strings.TrimSpace(c.Query("model"))
+	// 喵~防御：缺少模型名时直接拒绝，避免无界查询喵。
+	if requestedModelName == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "code": "virtual_model_invalid_request", "message": "缺少模型名"})
+		return
+	}
+	// 窗口小时数默认 24，限制在 1 到 720 之间，避免查询过大的时间范围喵。
+	windowHours := entityProbeWindowHours
+	if rawHours := strings.TrimSpace(c.Query("hours")); rawHours != "" {
+		parsedHours, parseError := strconv.Atoi(rawHours)
+		if parseError != nil || parsedHours < 1 || parsedHours > 720 {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "code": "virtual_model_invalid_request", "message": "统计窗口无效"})
+			return
+		}
+		windowHours = parsedHours
+	}
+	virtualModels, queryError := model.GetGlobalVirtualModels()
+	if queryError != nil {
+		common.ApiError(c, queryError)
+		return
+	}
+	groupAccess := service.GetRequestUserGroupAccess(c)
+	var matchedModel *model.VirtualModel
+	for index := range virtualModels {
+		virtualModel := &virtualModels[index]
+		// 只匹配启用且在广场显示的模型喵。
+		if !virtualModel.Enabled || !virtualModel.SquareVisible {
+			continue
+		}
+		// 统计模型名既可能是别名也可能是 virtual/<名字>，两种都接受喵。
+		if virtualModel.VirtualModelStatsModelName() != requestedModelName && virtualModel.VirtualModelName() != requestedModelName {
+			continue
+		}
+		squareGroups, parseError := model.ParseVirtualModelSquareGroups(virtualModel.SquareGroups)
+		if parseError != nil || len(squareGroups) == 0 {
+			continue
+		}
+		// 调用者必须能访问至少一个注册地分组才可见喵。
+		visible := false
+		for _, groupName := range squareGroups {
+			if groupAccess.Allows(groupName) {
+				visible = true
+				break
+			}
+		}
+		if visible {
+			matchedModel = virtualModel
+			break
+		}
+	}
+	// 喵~防御：找不到或不可见时统一返回资源不存在，避免枚举喵。
+	if matchedModel == nil {
+		virtualModelNotFound(c)
+		return
+	}
+	isAdminViewer := model.IsAdmin(c.GetInt("id"))
+	distribution := globalVirtualModelCandidateDistribution{
+		ModelName:      matchedModel.VirtualModelStatsModelName(),
+		VirtualModelID: matchedModel.ID,
+		StatsLevel:     string(matchedModel.StatsLevel),
+		Hours:          windowHours,
+		Candidates:     []globalVirtualModelCandidateDistributionItem{},
+	}
+	storedCandidates := make([]model.VirtualModelCandidate, 0)
+	if candidatesQueryError := model.DB.Where("virtual_model_id = ?", matchedModel.ID).Order("stable_order asc, id asc").Find(&storedCandidates).Error; candidatesQueryError != nil {
+		common.ApiError(c, candidatesQueryError)
+		return
+	}
+	for candidateIndex, storedCandidate := range storedCandidates {
+		candidateOrder := candidateIndex + 1
+		distributionItem := globalVirtualModelCandidateDistributionItem{Order: candidateOrder, Label: "候选 " + strconv.Itoa(candidateOrder)}
+		// 候选显示名优先取真实模型名；被脱敏或没有模型名时保留占位名喵。
+		maskModelName := !isAdminViewer && model.HasVirtualModelMaskField(storedCandidate.MaskFields, model.VirtualModelMaskModelName)
+		if !maskModelName {
+			if internalCandidate := loadGlobalVirtualModelInternalCandidate(storedCandidate.ID); internalCandidate != nil && strings.TrimSpace(internalCandidate.RealModelName) != "" {
+				distributionItem.Label = internalCandidate.RealModelName
+			} else if customCandidate := loadGlobalVirtualModelCustomCandidate(storedCandidate.ID); customCandidate != nil && strings.TrimSpace(customCandidate.RealModelName) != "" {
+				distributionItem.Label = customCandidate.RealModelName
+			}
+		}
+		distributionItem.Masked = maskModelName
+		// 命中分布来自候选探测键，与执行链写入口径一致喵。
+		probeModelName := model.VirtualModelCandidateProbeKey(matchedModel.ID, storedCandidate.ID)
+		probeStatus, probeError := perfmetrics.QueryEntityProbeStatus(probeModelName, perfmetrics.EntityProbeGroupSelf, windowHours)
+		if probeError == nil {
+			distributionItem.RequestCount = probeStatus.RequestCount
+			distributionItem.SuccessRate = probeStatus.Availability
+			distributionItem.AvgLatencyMs = probeStatus.AvgLatencyMs
+		}
+		distribution.Candidates = append(distribution.Candidates, distributionItem)
+	}
+	common.ApiSuccess(c, distribution)
+}
+
+// loadGlobalVirtualModelInternalCandidate 读取候选的内部来源配置，读取失败时返回 nil喵。
+func loadGlobalVirtualModelInternalCandidate(candidateID int) *model.VirtualModelInternalCandidate {
+	internalCandidate := &model.VirtualModelInternalCandidate{}
+	// 喵~防御：读取失败按无配置处理，调用方回退到占位名喵。
+	if queryError := model.DB.Where("candidate_id = ?", candidateID).First(internalCandidate).Error; queryError != nil {
+		return nil
+	}
+	return internalCandidate
+}
+
+// loadGlobalVirtualModelCustomCandidate 读取候选的自定义来源配置，读取失败时返回 nil喵。
+func loadGlobalVirtualModelCustomCandidate(candidateID int) *model.VirtualModelCustomCandidate {
+	customCandidate := &model.VirtualModelCustomCandidate{}
+	// 喵~防御：读取失败按无配置处理，调用方回退到占位名喵。
+	if queryError := model.DB.Where("candidate_id = ?", candidateID).First(customCandidate).Error; queryError != nil {
+		return nil
+	}
+	return customCandidate
+}
+
 // 输入：候选详情（就地修改）与候选脱敏配置；输出：无喵。
 // 边界条件：配置损坏时按不隐藏处理，宁可多展示也不要让脱敏配置失效后无法排查喵。
 func applyGlobalVirtualModelCandidateMask(squareCandidate *globalVirtualModelSquareCandidate, rawMaskFields string) {

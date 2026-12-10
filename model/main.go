@@ -531,7 +531,30 @@ func migrateDBFast() error {
 	if err := migrateUserUpstreamModelChargeUnit(); err != nil {
 		return err
 	}
+	// 统计模型名列扩容到 128，容纳 virtual/<名字>（最长 104 字符）与别名；SQLite 不强制长度无需处理喵。
+	if err := migrateQuotaDataModelNameLength(); err != nil {
+		return err
+	}
 	common.SysLog("database migrated")
+	return nil
+}
+
+// migrateQuotaDataModelNameLength 把统计表的模型名列扩容到 128 字符喵。
+// 幂等：重复执行 MODIFY / ALTER TYPE 不会改变数据；SQLite 的 varchar 不强制长度，直接跳过喵。
+func migrateQuotaDataModelNameLength() error {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		return nil
+	}
+	// 表还不存在时交给 AutoMigrate 建表，不需要手动扩容喵。
+	if !DB.Migrator().HasTable("quota_data") {
+		return nil
+	}
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		return DB.Exec("ALTER TABLE quota_data MODIFY COLUMN model_name varchar(128) NOT NULL DEFAULT ''").Error
+	}
+	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+		return DB.Exec("ALTER TABLE quota_data ALTER COLUMN model_name TYPE varchar(128)").Error
+	}
 	return nil
 }
 
@@ -548,6 +571,10 @@ func migrateLOGDB() error {
 func migrateClickHouseLogDB() error {
 	ttlDays := clickHouseLogTTLDays()
 	if err := LOG_DB.Exec(clickHouseLogCreateTableSQL(ttlDays)).Error; err != nil {
+		return err
+	}
+	// 已存在的日志表补齐统计口径列，避免升级后实时吞吐查询找不到列喵。
+	if err := LOG_DB.Exec("ALTER TABLE logs ADD COLUMN IF NOT EXISTS stats_scope String DEFAULT ''").Error; err != nil {
 		return err
 	}
 	return syncClickHouseLogTTL(ttlDays)
@@ -598,7 +625,8 @@ CREATE TABLE IF NOT EXISTS logs (
 	ip String DEFAULT '',
 	request_id String DEFAULT '',
 	upstream_request_id String DEFAULT '',
-	other String DEFAULT ''
+	other String DEFAULT '',
+	stats_scope String DEFAULT ''
 )
 ENGINE = MergeTree()
 PARTITION BY toYYYYMM(toDateTime(created_at))
@@ -837,13 +865,13 @@ func migrateUserUpstreamModelChargeUnit() error {
 		// 用 GORM Updates + 表达式跨库安全，balance_cents 等列名非保留字无需特殊引号喵。
 		// 全局更新需显式 WHERE 兜底（GORM 防呆），1 = 1 在三种数据库都恒真喵。
 		if err := tx.Model(&UserUpstreamModel{}).Where("1 = 1").Updates(map[string]interface{}{
-			"balance_cents":         gorm.Expr("balance_cents * 1000"),
-			"available_cents":       gorm.Expr("available_cents * 1000"),
-			"share_limit_cents":     gorm.Expr("share_limit_cents * 1000"),
-			"spend_limit_cents":     gorm.Expr("spend_limit_cents * 1000"),
+			"balance_cents":            gorm.Expr("balance_cents * 1000"),
+			"available_cents":          gorm.Expr("available_cents * 1000"),
+			"share_limit_cents":        gorm.Expr("share_limit_cents * 1000"),
+			"spend_limit_cents":        gorm.Expr("spend_limit_cents * 1000"),
 			"upstream_remaining_cents": gorm.Expr("upstream_remaining_cents * 1000"),
-			"total_spent_cents":     gorm.Expr("total_spent_cents * 1000"),
-			"share_spent_cents":     gorm.Expr("share_spent_cents * 1000"),
+			"total_spent_cents":        gorm.Expr("total_spent_cents * 1000"),
+			"share_spent_cents":        gorm.Expr("share_spent_cents * 1000"),
 		}).Error; err != nil {
 			return err
 		}

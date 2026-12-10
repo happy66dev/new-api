@@ -27,11 +27,17 @@ func setupGlobalVirtualModelSquareTestDB(t *testing.T) {
 	originalSQLitePath := common.SQLitePath
 	originalMainType := common.MainDatabaseType()
 	originalLogType := common.LogDatabaseType()
+	originalDB := model.DB
+	originalLogDB := model.LOG_DB
 	originalSQLDSN, hadSQLDSN := os.LookupEnv("SQL_DSN")
 	originalModelRatio := ratio_setting.ModelRatio2JSONString()
 	t.Cleanup(func() {
 		common.SQLitePath = originalSQLitePath
 		common.SetDatabaseTypes(originalMainType, originalLogType)
+		// 喵~防御：InitDB 会替换全局连接，测试结束后必须还原，避免污染同包的其它用例喵。
+		model.DB = originalDB
+		model.LOG_DB = originalLogDB
+		model.ResetVirtualModelExecutionSnapshotCache()
 		if hadSQLDSN {
 			require.NoError(t, os.Setenv("SQL_DSN", originalSQLDSN))
 		} else {

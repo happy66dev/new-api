@@ -108,6 +108,10 @@ const (
 // 全局虚拟模型不属于任何用户，冻结与失败计数按「属主 0 + 候选」存一行，因此所有调用者天然共用同一份计数喵。
 const GlobalVirtualModelOwnerID = 0
 
+// GlobalVirtualModelStatsScope 是全局虚拟模型日志行的统计口径标记喵。
+// 日志表的 stats_scope 列用它区分全局虚拟模型与个人虚拟模型，实时吞吐统计据此决定是否计入喵。
+const GlobalVirtualModelStatsScope = "global_virtual"
+
 // VirtualModelPricingMode 描述全局虚拟模型的计费方式喵。
 type VirtualModelPricingMode string
 

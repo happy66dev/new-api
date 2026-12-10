@@ -81,8 +81,11 @@ type Log struct {
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
 	Other             string `json:"other"`
-	ModelIcon         string `json:"model_icon,omitempty" gorm:"-"`
-	ProviderIcon      string `json:"provider_icon,omitempty" gorm:"-"`
+	// StatsScope 标记日志行的统计口径来源：global_virtual 表示全局虚拟模型，空表示普通请求或个人虚拟模型喵。
+	// 实时吞吐统计据此决定是否把 virtual/ 前缀的行计入，历史行默认空串喵。
+	StatsScope   string `json:"stats_scope" gorm:"type:varchar(32);index;default:''"`
+	ModelIcon    string `json:"model_icon,omitempty" gorm:"-"`
+	ProviderIcon string `json:"provider_icon,omitempty" gorm:"-"`
 }
 
 // GetLogMultiKeyIndex returns the submit-time multi-key index recorded in a
@@ -494,6 +497,15 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	}
 	// 渠道字段恒为真实服务渠道 id（internal 候选即实际 relay 的 new-api 渠道），候选链序号由 candidates 序列承载喵。
 	channelId := params.ChannelId
+	// 全局虚拟模型的日志行统一写统计模型名（别名或 virtual/<名字>），候选明细仍在 other.candidates 里喵。
+	// 个人虚拟模型没有统计口径标记，日志模型名保持候选真实模型名的既有行为喵。
+	statsScope := common.GetContextKeyString(c, constant.ContextKeyVirtualModelStatsScope)
+	logModelName := params.ModelName
+	if statsScope != "" {
+		if configuredLogModelName := common.GetContextKeyString(c, constant.ContextKeyVirtualModelLogModelName); configuredLogModelName != "" {
+			logModelName = configuredLogModelName
+		}
+	}
 	username := c.GetString("username")
 	requestId := c.GetString(common.RequestIdKey)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
@@ -515,7 +527,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		PromptTokens:     params.PromptTokens,
 		CompletionTokens: params.CompletionTokens,
 		TokenName:        params.TokenName,
-		ModelName:        params.ModelName,
+		ModelName:        logModelName,
 		Quota:            params.Quota,
 		ChannelId:        channelId,
 		TokenId:          params.TokenId,
@@ -531,6 +543,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		RequestId:         requestId,
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
+		StatsScope:        statsScope,
 	}
 	err := createLog(log)
 	if err != nil {
@@ -543,10 +556,17 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		tokenUsed = params.DataTokenUsed
 	}
 	if common.DataExportEnabled {
-		LogQuotaData(QuotaDataLogParams{
+		// 统计聚合名按级别取：全局虚拟模型按虚拟模型本身时用统计模型名，按候选时用命中的候选名喵。
+		quotaDataModelName := params.ModelName
+		if statsScope != "" {
+			if statsModelName := common.GetContextKeyString(c, constant.ContextKeyVirtualModelStatsModelName); statsModelName != "" {
+				quotaDataModelName = statsModelName
+			}
+		}
+		LogQuotaDataWithScope(QuotaDataLogParams{
 			UserID:    userId,
 			Username:  username,
-			ModelName: params.ModelName,
+			ModelName: quotaDataModelName,
 			Quota:     params.Quota,
 			CreatedAt: createdAt,
 			TokenUsed: tokenUsed,
@@ -554,7 +574,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 			TokenID:   params.TokenId,
 			ChannelID: params.ChannelId,
 			NodeName:  common.NodeName,
-		})
+		}, statsScope != "")
 	}
 }
 
@@ -654,6 +674,15 @@ func RecordVirtualModelLog(c *gin.Context, userId int, params RecordVirtualModel
 	requestId := c.GetString(common.RequestIdKey)
 	createdAt := common.GetTimestamp()
 	otherStr := common.MapToJsonStr(params.Other)
+	// 全局虚拟模型的日志行统一写统计模型名（别名或 virtual/<名字>），并打上统计口径标记喵。
+	// 个人虚拟模型没有统计口径标记，日志模型名保持既有行为喵。
+	statsScope := common.GetContextKeyString(c, constant.ContextKeyVirtualModelStatsScope)
+	logModelName := params.ModelName
+	if statsScope != "" {
+		if configuredLogModelName := common.GetContextKeyString(c, constant.ContextKeyVirtualModelLogModelName); configuredLogModelName != "" {
+			logModelName = configuredLogModelName
+		}
+	}
 	log := &Log{
 		UserId:           userId,
 		Username:         username,
@@ -663,7 +692,7 @@ func RecordVirtualModelLog(c *gin.Context, userId int, params RecordVirtualModel
 		PromptTokens:     params.PromptTokens,
 		CompletionTokens: params.CompletionTokens,
 		TokenName:        params.TokenName,
-		ModelName:        params.ModelName,
+		ModelName:        logModelName,
 		Quota:            params.Quota,
 		TokenId:          params.TokenId,
 		UseTime:          params.UseTimeSeconds,
@@ -671,9 +700,31 @@ func RecordVirtualModelLog(c *gin.Context, userId int, params RecordVirtualModel
 		Group:            params.Group,
 		RequestId:        requestId,
 		Other:            otherStr,
+		StatsScope:       statsScope,
 	}
 	if err := createLog(log); err != nil {
 		logger.LogError(c, "failed to record virtual model log: "+err.Error())
+	}
+	// 全局虚拟模型的成功请求也要进看板与排行榜：请求数照常计数，自定义候选的 token 不计入总量喵。
+	finalSuccess, _ := params.Other["final_success"].(bool)
+	if common.DataExportEnabled && statsScope != "" && finalSuccess {
+		quotaDataModelName := logModelName
+		// 统计级别为按候选时，统计聚合改用命中的候选模型名喵。
+		if statsModelName := common.GetContextKeyString(c, constant.ContextKeyVirtualModelStatsModelName); statsModelName != "" {
+			quotaDataModelName = statsModelName
+		}
+		LogQuotaDataWithScope(QuotaDataLogParams{
+			UserID:    userId,
+			Username:  username,
+			ModelName: quotaDataModelName,
+			Quota:     params.Quota,
+			CreatedAt: createdAt,
+			// 自定义候选不向调用者计费，token 总量也不计入，只计请求数喵。
+			TokenUsed: 0,
+			UseGroup:  params.Group,
+			TokenID:   params.TokenId,
+			NodeName:  common.NodeName,
+		}, true)
 	}
 }
 
@@ -1092,7 +1143,11 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	// 喵~防御：前缀以字面量绑定为 LIKE 参数，不含 % / _ 通配，SQLite/MySQL/PostgreSQL 均按纯前缀匹配，无需 ESCAPE 子句喵。
 	// 排除：用户自定义上游(user/ 前缀，含「被别人调用的共享上游」) 与 虚拟模型自定义候选(virtual/ 前缀)喵。
 	// 主人注意：NOT LIKE 无法走索引，但本条件在「created_at >= now-60s」窗口过滤之后执行，扫描行数极小，无性能风险喵。
-	rpmTpmQuery = rpmTpmQuery.Where("model_name NOT LIKE ? AND model_name NOT LIKE ?", "user/%", "virtual/%")
+	// 用户自定义上游（user/ 前缀，含「被别人调用的共享上游」）始终排除喵。
+	rpmTpmQuery = rpmTpmQuery.Where("model_name NOT LIKE ?", "user/%")
+	// 全局虚拟模型（stats_scope = global_virtual）计入实时吞吐，个人虚拟模型的 virtual/ 行仍然排除喵。
+	// COALESCE 兜住历史行的空值，三种主库与 ClickHouse 日志库都支持该写法喵。
+	rpmTpmQuery = rpmTpmQuery.Where("NOT (model_name LIKE ? AND COALESCE(stats_scope, '') <> ?)", "virtual/%", GlobalVirtualModelStatsScope)
 
 	// 只统计最近60秒的rpm和tpm
 	rpmTpmQuery = rpmTpmQuery.Where("created_at >= ?", time.Now().Add(-60*time.Second).Unix())

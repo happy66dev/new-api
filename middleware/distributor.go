@@ -355,6 +355,12 @@ type virtualModelExecutionState struct {
 	// groupAccessSkippedCandidateIDs 记录因调用者失去分组权限而被摘除的内部候选喵。
 	// 用途：整条候选链都是"分组无权被跳过"时，收尾要给「你没有访问该分组的权限」而不是笼统的模型不可用喵。
 	groupAccessSkippedCandidateIDs map[int]bool
+	// statsScope 标记统计口径来源：global_virtual 表示全局虚拟模型，空表示个人模型喵。
+	statsScope string
+	// statsModelName 是全局虚拟模型日志行使用的模型名（别名或 virtual/<名字>）喵。
+	statsModelName string
+	// statsLevel 是全局虚拟模型的统计级别：virtual 按虚拟模型本身，candidate 按命中候选喵。
+	statsLevel model.VirtualModelStatsLevel
 	// probeAggregate 累积本次请求的实体状态样本，在请求收尾一次性落库喵。
 	// 不能让每个候选尝试各自 upsert：同一候选行的唯一索引会让并发请求串行化喵。
 	probeAggregate virtualModelProbeAggregate
@@ -545,6 +551,37 @@ func isGlobalVirtualModelRequest(c *gin.Context) bool {
 	return foundState && executionState != nil && executionState.ownerUserID == model.GlobalVirtualModelOwnerID
 }
 
+// resolveVirtualModelStatsScope 返回全局虚拟模型的统计口径标记，个人模型返回空串喵。
+func resolveVirtualModelStatsScope(virtualModel *model.VirtualModel) string {
+	// 喵~防御：空模型或个人模型一律返回空串，统计行为与改造前完全一致喵。
+	if virtualModel == nil || !virtualModel.IsGlobalVirtualModel() {
+		return ""
+	}
+	return model.GlobalVirtualModelStatsScope
+}
+
+// resolveVirtualModelStatsModelName 返回全局虚拟模型日志与统计使用的模型名（别名或 virtual/<名字>）喵。
+func resolveVirtualModelStatsModelName(virtualModel *model.VirtualModel) string {
+	// 喵~防御：空模型或个人模型返回空串，调用方据此保持原有模型名口径喵。
+	if virtualModel == nil || !virtualModel.IsGlobalVirtualModel() {
+		return ""
+	}
+	return virtualModel.VirtualModelStatsModelName()
+}
+
+// resolveVirtualModelStatsLevel 返回全局虚拟模型的统计级别，个人模型返回空值喵。
+func resolveVirtualModelStatsLevel(virtualModel *model.VirtualModel) model.VirtualModelStatsLevel {
+	// 喵~防御：空模型或个人模型返回空值，调用方据此保持原有统计口径喵。
+	if virtualModel == nil || !virtualModel.IsGlobalVirtualModel() {
+		return ""
+	}
+	// 只有显式配置为按候选聚合时才按候选统计，其余一律按虚拟模型本身喵。
+	if virtualModel.StatsLevel == model.VirtualModelStatsCandidate {
+		return model.VirtualModelStatsCandidate
+	}
+	return model.VirtualModelStatsVirtual
+}
+
 // virtualModelStateOwnerUserID 返回当前虚拟模型执行状态的模型属主喵。
 // 冻结与失败计数必须按模型属主归属：全局虚拟模型归系统级属主 0，所有调用者共用同一份计数喵。
 func virtualModelStateOwnerUserID(c *gin.Context) int {
@@ -684,6 +721,10 @@ func handleVirtualModelRequest(c *gin.Context, modelRequest *ModelRequest) bool 
 		streamCutRetryCounts:            make(map[int]int),
 		// 分组无权跳过的候选集合初始化为空，收尾据此判定是否需要报"你没有访问该分组的权限"喵。
 		groupAccessSkippedCandidateIDs: make(map[int]bool),
+		// 统计口径只对全局虚拟模型生效，个人模型保持空值，统计行为完全不变喵。
+		statsScope:     resolveVirtualModelStatsScope(virtualModel),
+		statsModelName: resolveVirtualModelStatsModelName(virtualModel),
+		statsLevel:     resolveVirtualModelStatsLevel(virtualModel),
 		// 整体与候选延迟都从请求进入虚拟层开始计时喵。
 		startTime:                 time.Now(),
 		currentCandidateStartedAt: time.Now(),
@@ -698,6 +739,13 @@ func handleVirtualModelRequest(c *gin.Context, modelRequest *ModelRequest) bool 
 	common.SetContextKey(c, constant.ContextKeyVirtualModelStartTime, executionState.startTime)
 	// 虚拟模型请求日志统一归入「虚拟模型」类型（internal 候选走消费日志时覆盖 type 为 9）喵。
 	common.SetContextKey(c, constant.ContextKeyVirtualLogType, model.LogTypeVirtualModel)
+	// 全局虚拟模型的统计口径写入上下文：日志行写统计模型名，统计聚合按级别取虚拟模型名或命中候选名喵。
+	// 个人虚拟模型不写这些键，日志与统计行为保持不变喵。
+	if executionState.statsScope != "" {
+		common.SetContextKey(c, constant.ContextKeyVirtualModelStatsScope, executionState.statsScope)
+		common.SetContextKey(c, constant.ContextKeyVirtualModelLogModelName, executionState.statsModelName)
+		common.SetContextKey(c, constant.ContextKeyVirtualModelStatsModelName, executionState.statsModelName)
+	}
 	// 候选级与请求级计费累计容器：跳过候选的估算计费与全候选累计额度都写在这里，供日志与结算读取喵。
 	common.SetContextKey(c, constant.ContextKeyVirtualBilling, relaycommon.NewVirtualBilling())
 	// 全局虚拟模型开启独立定价时把管理员填写的金额写进上下文，供 relay 层取价覆盖使用喵。
@@ -1972,6 +2020,10 @@ func executeCustomVirtualModelCandidate(c *gin.Context, candidate *model.Virtual
 				// 实体状态检测：引用上游模型成功，同时记录上游模型自用维度成功喵。
 				recordUpstreamModelProbeState(referencedUpstreamModel, false, true, true, "", startTime, buildUpstreamProbeExtras(executionResult))
 			} else {
+				// 统计级别为按候选时，自定义候选的统计聚合改用候选模型名喵。
+				if executionState, foundState := getVirtualModelExecutionState(c); foundState && executionState != nil && executionState.statsScope != "" && executionState.statsLevel == model.VirtualModelStatsCandidate {
+					common.SetContextKey(c, constant.ContextKeyVirtualModelStatsModelName, candidateRealModelName)
+				}
 				// 纯直填 custom 候选成功：写虚拟模型日志（携带解析出的 usage 与请求级首字，token 计真实值）喵。
 				recordVirtualModelCustomSuccess(c, int(requestElapsedMs/1000), executionUsage, requestFirstByteMs)
 			}
@@ -2185,6 +2237,10 @@ func applyInternalVirtualModelCandidate(c *gin.Context, modelRequest *ModelReque
 		// 流转伪流开关随候选激活写入 context，供 relay 层决定是否全量缓存到 [DONE] 再一次性回放喵。
 		if executionState.fakeStreamEnabled {
 			common.SetContextKey(c, constant.ContextKeyVirtualModelFakeStream, true)
+		}
+		// 统计级别为按候选时，统计聚合改用当前命中的候选真实模型名喵。
+		if executionState.statsScope != "" && executionState.statsLevel == model.VirtualModelStatsCandidate {
+			common.SetContextKey(c, constant.ContextKeyVirtualModelStatsModelName, candidate.RealModelName)
 		}
 	}
 	if !replaceTopLevelRequestModel(c, candidate.RealModelName) {

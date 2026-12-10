@@ -195,3 +195,109 @@ func logOtherForTest(values map[string]interface{}) *LogOther {
 	other.MergePublic(values)
 	return other
 }
+
+// TestRecordConsumeLogGlobalVirtualModelStatsScope 验证全局虚拟模型的日志行写统计模型名并打上统计口径标记喵。
+func TestRecordConsumeLogGlobalVirtualModelStatsScope(t *testing.T) {
+	// 清空日志表保证断言独立喵。
+	require.NoError(t, LOG_DB.Exec("DELETE FROM logs").Error)
+
+	ctx := newVirtualLogTestContext(t)
+	// 注入候选尝试序列容器，成功尝试会被追加到末尾喵。
+	attempts := []VirtualModelCandidateAttemptRecord{}
+	common.SetContextKey(ctx, constant.ContextKeyVirtualCandidateAttempts, &attempts)
+	// 注入全局虚拟模型的统计口径：日志行写别名，统计聚合也用别名喵。
+	common.SetContextKey(ctx, constant.ContextKeyVirtualModelStatsScope, GlobalVirtualModelStatsScope)
+	common.SetContextKey(ctx, constant.ContextKeyVirtualModelLogModelName, "聚合别名")
+	common.SetContextKey(ctx, constant.ContextKeyVirtualModelStatsModelName, "聚合别名")
+	RecordConsumeLog(ctx, 7, RecordConsumeLogParams{
+		ChannelId:        99,
+		PromptTokens:     10,
+		CompletionTokens: 20,
+		ModelName:        "gpt-4o",
+		Quota:            300,
+		Group:            "default",
+		Other:            logOtherForTest(map[string]interface{}{"prompt_tokens": 10}),
+	})
+
+	var log Log
+	require.NoError(t, LOG_DB.Last(&log).Error)
+	// 日志行模型名必须是统计模型名（别名），统计口径标记必须是全局虚拟模型喵。
+	assert.Equal(t, "聚合别名", log.ModelName)
+	assert.Equal(t, GlobalVirtualModelStatsScope, log.StatsScope)
+	// 候选明细仍保留候选真实模型名，供日志详情展示实际命中了谁喵。
+	var parsedOther map[string]interface{}
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &parsedOther))
+	candidates, hasCandidates := parsedOther["candidates"].([]interface{})
+	require.True(t, hasCandidates)
+	require.Len(t, candidates, 1)
+	assert.Equal(t, "gpt-4o", candidates[0].(map[string]interface{})["label"])
+}
+
+// TestRecordConsumeLogWithoutStatsScopeKeepsCandidateModelName 验证个人虚拟模型的日志模型名与统计口径保持不变喵。
+func TestRecordConsumeLogWithoutStatsScopeKeepsCandidateModelName(t *testing.T) {
+	// 清空日志表保证断言独立喵。
+	require.NoError(t, LOG_DB.Exec("DELETE FROM logs").Error)
+
+	ctx := newVirtualLogTestContext(t)
+	RecordConsumeLog(ctx, 7, RecordConsumeLogParams{
+		ChannelId:        99,
+		PromptTokens:     10,
+		CompletionTokens: 20,
+		ModelName:        "gpt-4o",
+		Quota:            300,
+		Group:            "default",
+		Other:            logOtherForTest(map[string]interface{}{"prompt_tokens": 10}),
+	})
+
+	var log Log
+	require.NoError(t, LOG_DB.Last(&log).Error)
+	// 没有统计口径标记时日志模型名保持候选真实模型名，统计口径为空喵。
+	assert.Equal(t, "gpt-4o", log.ModelName)
+	assert.Equal(t, "", log.StatsScope)
+}
+
+// TestLogQuotaDataWithScopePrefixRules 验证统计表写入的前缀过滤规则喵。
+func TestLogQuotaDataWithScopePrefixRules(t *testing.T) {
+	// 保存并清空统计缓存，测试结束后还原喵。
+	CacheQuotaDataLock.Lock()
+	originalCache := CacheQuotaData
+	CacheQuotaData = make(map[string]*QuotaData)
+	CacheQuotaDataLock.Unlock()
+	t.Cleanup(func() {
+		CacheQuotaDataLock.Lock()
+		CacheQuotaData = originalCache
+		CacheQuotaDataLock.Unlock()
+	})
+
+	// 个人虚拟模型（virtual/ 前缀且未放行）不写入喵。
+	LogQuotaDataWithScope(QuotaDataLogParams{UserID: 7, ModelName: "virtual/personal", CreatedAt: 100}, false)
+	// 用户上游（user/ 前缀）即使放行也不写入喵。
+	LogQuotaDataWithScope(QuotaDataLogParams{UserID: 7, ModelName: "user/shared", CreatedAt: 100}, true)
+	// 全局虚拟模型放行后写入喵。
+	LogQuotaDataWithScope(QuotaDataLogParams{UserID: 7, ModelName: "virtual/global", CreatedAt: 100}, true)
+	// 普通模型照常写入喵。
+	LogQuotaData(QuotaDataLogParams{UserID: 7, ModelName: "gpt-4o", CreatedAt: 100})
+
+	CacheQuotaDataLock.Lock()
+	defer CacheQuotaDataLock.Unlock()
+	require.Len(t, CacheQuotaData, 2)
+}
+
+// TestSumUsedQuotaRpmTpmCountsGlobalVirtualModelOnly 验证实时吞吐只计入全局虚拟模型喵。
+func TestSumUsedQuotaRpmTpmCountsGlobalVirtualModelOnly(t *testing.T) {
+	// 清空日志表保证断言独立喵。
+	require.NoError(t, LOG_DB.Exec("DELETE FROM logs").Error)
+	now := time.Now().Unix()
+	// 全局虚拟模型行：必须计入实时吞吐喵。
+	require.NoError(t, LOG_DB.Create(&Log{UserId: 7, CreatedAt: now, Type: LogTypeVirtualModel, ModelName: "virtual/global-plan", StatsScope: GlobalVirtualModelStatsScope, PromptTokens: 100, CompletionTokens: 50}).Error)
+	// 个人虚拟模型行：仍然排除喵。
+	require.NoError(t, LOG_DB.Create(&Log{UserId: 7, CreatedAt: now, Type: LogTypeVirtualModel, ModelName: "virtual/personal-plan", PromptTokens: 10, CompletionTokens: 5}).Error)
+	// 用户上游行：始终排除喵。
+	require.NoError(t, LOG_DB.Create(&Log{UserId: 7, CreatedAt: now, Type: LogTypeCustomUpstream, ModelName: "user/shared", PromptTokens: 1, CompletionTokens: 1}).Error)
+
+	stat, statError := SumUsedQuota(LogTypeUnknown, 0, 0, "", "", "", 0, "")
+	require.NoError(t, statError)
+	// 只有全局虚拟模型那一行计入：请求数 1、token 100+50=150喵。
+	require.Equal(t, 1, stat.Rpm)
+	require.Equal(t, 150, stat.Tpm)
+}

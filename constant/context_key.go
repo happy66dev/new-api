@@ -39,6 +39,12 @@ const (
 	// ContextKeyVirtualModelFixedPricing 保存全局虚拟模型独立定价的执行期快照，供 relay 层取价覆盖使用喵。
 	// 只有开启独立定价的全局虚拟模型请求会写入该键，普通请求与按候选价格计费的请求读不到它喵。
 	ContextKeyVirtualModelFixedPricing ContextKey = "virtual_model_fixed_pricing"
+	// ContextKeyVirtualModelStatsScope 标记虚拟模型日志行的统计口径来源：global_virtual 表示全局虚拟模型，空表示个人模型喵。
+	ContextKeyVirtualModelStatsScope ContextKey = "virtual_model_stats_scope"
+	// ContextKeyVirtualModelLogModelName 保存全局虚拟模型日志行应写入的模型名（别名或 virtual/<名字>）喵。
+	ContextKeyVirtualModelLogModelName ContextKey = "virtual_model_log_model_name"
+	// ContextKeyVirtualModelStatsModelName 保存全局虚拟模型统计聚合应使用的模型名（按统计级别可能是虚拟模型名或命中候选名）喵。
+	ContextKeyVirtualModelStatsModelName ContextKey = "virtual_model_stats_model_name"
 	// ContextKeyUpstreamModelRelay 标记请求已注入自定义上游临时渠道，后续由原生 relay 中转链执行（自动格式转换）喵。
 	ContextKeyUpstreamModelRelay ContextKey = "upstream_model_relay"
 	// ContextKeyUpstreamModelRelayContext 保存自定义上游 relay 执行的结算上下文（模型/预扣/共享等）喵。
