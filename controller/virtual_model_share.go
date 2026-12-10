@@ -282,8 +282,8 @@ func CreateVirtualModelShareCode(c *gin.Context) {
 		virtualModelShareInvalidRequest(c, "虚拟模型分享码请求无效")
 		return
 	}
-	// 喵~防御：只允许分享自己的模型，loadOwnedVirtualModel 已把越权请求统一转成 404 喵。
-	virtualModel, ok := loadOwnedVirtualModel(c, input.VirtualModelID)
+	// 喵~防御：只允许分享自己的模型；分享码路由没有全局作用域标记，loadScopedVirtualModel 会按调用者属主把越权请求统一转成 404 喵。
+	virtualModel, ok := loadScopedVirtualModel(c, input.VirtualModelID)
 	if !ok {
 		return
 	}

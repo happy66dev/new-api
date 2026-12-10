@@ -346,6 +346,34 @@ func SetApiRouter(router *gin.Engine) {
 			virtualModelRoute.POST("/import", controller.ImportVirtualModelShareCode)
 		}
 
+		// 全局虚拟模型管理：仅管理员可用，全部资源按系统级属主 0 隔离，与个人模型互不可见喵。
+		virtualModelAdminRoute := apiRouter.Group("/virtual-models/admin")
+		virtualModelAdminRoute.Use(middleware.AdminAuth())
+		// 写入全局作用域标记，让复用的管理接口按系统级属主读取与校验资源喵。
+		virtualModelAdminRoute.Use(func(c *gin.Context) {
+			// 该标记只在本路由组内写入，普通用户路由永远读不到喵。
+			c.Set(controller.VirtualModelGlobalScopeContextKey, true)
+			c.Next()
+		})
+		{
+			virtualModelAdminRoute.GET("", controller.GetGlobalVirtualModels)
+			virtualModelAdminRoute.POST("", controller.CreateGlobalVirtualModel)
+			virtualModelAdminRoute.GET("/:id", controller.GetGlobalVirtualModel)
+			virtualModelAdminRoute.PUT("/:id", controller.UpdateGlobalVirtualModel)
+			virtualModelAdminRoute.DELETE("/:id", controller.DeleteGlobalVirtualModel)
+			// 克隆：连自定义候选凭据一起复制，克隆体默认不在广场显示，方便管理员批量创建喵。
+			virtualModelAdminRoute.POST("/:id/clone", controller.CloneGlobalVirtualModel)
+			// 候选链、失败规则、冻结与状态复用个人接口的处理函数，由作用域标记切换属主喵。
+			virtualModelAdminRoute.PUT("/:id/candidates", controller.ReplaceVirtualModelCandidates)
+			virtualModelAdminRoute.PUT("/:id/candidates/:candidateId/failure-rules", controller.ReplaceVirtualModelCandidateFailureRules)
+			virtualModelAdminRoute.PUT("/:id/failure-rules", controller.ReplaceVirtualModelGlobalFailureRules)
+			virtualModelAdminRoute.GET("/:id/status", controller.GetVirtualModelStatus)
+			virtualModelAdminRoute.GET("/:id/candidates/:candidateId/status", controller.GetVirtualModelCandidateStatus)
+			virtualModelAdminRoute.POST("/:id/candidates/:candidateId/freeze", controller.FreezeVirtualModelCandidate)
+			virtualModelAdminRoute.DELETE("/:id/candidates/:candidateId/freeze", controller.UnfreezeVirtualModelCandidate)
+			virtualModelAdminRoute.GET("/:id/audit-log", controller.GetVirtualModelAuditLog)
+		}
+
 		upstreamModelRoute := apiRouter.Group("/upstream-models")
 		upstreamModelRoute.Use(middleware.UserAuth())
 		{

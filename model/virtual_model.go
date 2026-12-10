@@ -3,7 +3,9 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -102,6 +104,78 @@ const (
 	virtualModelAuthLegacyAnthropic VirtualModelAuthStyle = "anthropic-x-api-key"
 )
 
+// GlobalVirtualModelOwnerID 是系统级全局虚拟模型的属主编号喵。
+// 全局虚拟模型不属于任何用户，冻结与失败计数按「属主 0 + 候选」存一行，因此所有调用者天然共用同一份计数喵。
+const GlobalVirtualModelOwnerID = 0
+
+// VirtualModelPricingMode 描述全局虚拟模型的计费方式喵。
+type VirtualModelPricingMode string
+
+const (
+	// VirtualModelPricingCandidate 表示按命中候选的真实模型价格计费喵。
+	VirtualModelPricingCandidate VirtualModelPricingMode = "candidate"
+	// VirtualModelPricingFixed 表示忽略候选价格，使用虚拟模型独立定价喵。
+	VirtualModelPricingFixed VirtualModelPricingMode = "fixed"
+)
+
+// VirtualModelStatsLevel 描述全局虚拟模型的统计级别喵。
+type VirtualModelStatsLevel string
+
+const (
+	// VirtualModelStatsVirtual 表示排行榜、看板与性能按虚拟模型本身聚合喵。
+	VirtualModelStatsVirtual VirtualModelStatsLevel = "virtual"
+	// VirtualModelStatsCandidate 表示按实际命中的候选聚合喵。
+	VirtualModelStatsCandidate VirtualModelStatsLevel = "candidate"
+)
+
+// VirtualModelMaskField 描述候选详情里可以被隐藏的元素喵。
+type VirtualModelMaskField string
+
+const (
+	// VirtualModelMaskModelName 隐藏候选的模型名喵。
+	VirtualModelMaskModelName VirtualModelMaskField = "model_name"
+	// VirtualModelMaskGroup 隐藏候选的分组名喵。
+	VirtualModelMaskGroup VirtualModelMaskField = "group"
+	// VirtualModelMaskPrice 隐藏候选的价格喵。
+	VirtualModelMaskPrice VirtualModelMaskField = "price"
+	// VirtualModelMaskStatus 隐藏候选的实况（可用性、延迟、请求数）喵。
+	VirtualModelMaskStatus VirtualModelMaskField = "status"
+	// VirtualModelMaskFreeze 隐藏候选的冻结情况喵。
+	VirtualModelMaskFreeze VirtualModelMaskField = "freeze"
+	// VirtualModelMaskFailureCount 隐藏候选的失败次数计数喵。
+	VirtualModelMaskFailureCount VirtualModelMaskField = "failure_count"
+	// VirtualModelMaskFailureRules 隐藏候选的失败规则喵。
+	VirtualModelMaskFailureRules VirtualModelMaskField = "failure_rules"
+)
+
+// allowedVirtualModelMaskFields 是候选脱敏元素的白名单，保存与读取都只认这些值喵。
+var allowedVirtualModelMaskFields = map[VirtualModelMaskField]bool{
+	VirtualModelMaskModelName:    true,
+	VirtualModelMaskGroup:        true,
+	VirtualModelMaskPrice:        true,
+	VirtualModelMaskStatus:       true,
+	VirtualModelMaskFreeze:       true,
+	VirtualModelMaskFailureCount: true,
+	VirtualModelMaskFailureRules: true,
+}
+
+// VirtualModelMaxAliasLength 是全局虚拟模型别名的最大长度，单位：字符喵。
+// 别名会写进小时级统计表的模型名列，限长避免超出列宽导致写入失败喵。
+const VirtualModelMaxAliasLength = 64
+
+// VirtualModelMaxDescriptionLength 是模型广场简介的最大长度，单位：字符喵。
+const VirtualModelMaxDescriptionLength = 512
+
+// VirtualModelMaxIconLength 是模型广场图标键名的最大长度，单位：字符喵。
+const VirtualModelMaxIconLength = 128
+
+// VirtualModelMaxSquareGroupCount 是注册地分组的最大数量，单位：个喵。
+const VirtualModelMaxSquareGroupCount = 64
+
+// VirtualModelMaxPriceValue 是独立定价单项价格的上限，单位：美元喵。
+// 上界用于挡住天文数字价格，避免计费换算溢出喵。
+const VirtualModelMaxPriceValue = 1_000_000
+
 // VirtualModel 保存用户私有虚拟模型的主配置喵。
 type VirtualModel struct {
 	ID             int    `json:"id" gorm:"primaryKey"`
@@ -119,11 +193,41 @@ type VirtualModel struct {
 	// StreamCutAction 流转伪流断流（上游未完整返回就中断）时的处理措施，与失败规则动作一致，空表示跟随失败规则喵。
 	StreamCutAction VirtualModelFailureAction `json:"stream_cut_action" gorm:"type:varchar(16)"`
 	// StreamCutRetries 流转伪流断流时对当前候选的重试次数，单位：次，零表示不额外重试喵。
-	StreamCutRetries int            `json:"stream_cut_retries"`
-	Version          int64          `json:"version" gorm:"default:1"`
-	CreatedTime      int64          `json:"created_time" gorm:"bigint"`
-	UpdatedTime      int64          `json:"updated_time" gorm:"bigint"`
-	DeletedAt        gorm.DeletedAt `json:"-" gorm:"index"`
+	StreamCutRetries int `json:"stream_cut_retries"`
+	// Description 是模型广场卡片与详情展示的简介，仅全局虚拟模型使用，个人模型为空喵。
+	Description string `json:"description" gorm:"type:varchar(512)"`
+	// Icon 是模型广场卡片的 @lobehub/icons 图标键名，仅全局虚拟模型使用喵。
+	Icon string `json:"icon" gorm:"type:varchar(128)"`
+	// Alias 是全局虚拟模型的展示与统计别名，用于广场展示名、日志行模型名与排行榜/看板聚合名喵。
+	// 别名不要求全站唯一；未设置时这些位置回退为 virtual/<规范化名称>喵。
+	Alias string `json:"alias" gorm:"type:varchar(64);index"`
+	// SquareVisible 控制该模型是否出现在模型广场，仅全局虚拟模型使用喵。
+	// 喵~防御：不带 default 标签，零值 false 表示默认不在广场显示，避免新建模型意外上架喵。
+	SquareVisible bool `json:"square_visible"`
+	// SquareGroups 保存注册地分组的 JSON 数组文本，仅全局虚拟模型使用喵。
+	// 用文本列而不是 JSON 列，是为了同时兼容 SQLite、MySQL 与 PostgreSQL 喵。
+	SquareGroups string `json:"square_groups" gorm:"type:text"`
+	// PricingMode 决定计费方式：candidate 按命中候选的真实模型价格，fixed 使用虚拟模型独立定价喵。
+	PricingMode VirtualModelPricingMode `json:"pricing_mode" gorm:"type:varchar(16)"`
+	// InputPrice 是独立定价的输入价，单位：美元/百万 token，零表示未配置喵。
+	InputPrice float64 `json:"input_price"`
+	// OutputPrice 是独立定价的输出价，单位：美元/百万 token，零表示未配置喵。
+	OutputPrice float64 `json:"output_price"`
+	// CacheReadPrice 是独立定价的缓存读取价，单位：美元/百万 token，零表示未单独配置喵。
+	CacheReadPrice float64 `json:"cache_read_price"`
+	// CacheWritePrice 是独立定价的缓存写入价，单位：美元/百万 token，零表示未单独配置喵。
+	CacheWritePrice float64 `json:"cache_write_price"`
+	// PerCallPrice 是独立定价的按次单价，单位：美元/次，零表示未配置按次计费喵。
+	PerCallPrice float64 `json:"per_call_price"`
+	// Importable 控制普通用户能否从模型广场导入该模型，仅全局虚拟模型使用喵。
+	// 喵~防御：不带 default 标签，默认值由控制面归一化给出，避免数据库默认值在三种库上表现不一致喵。
+	Importable bool `json:"importable"`
+	// StatsLevel 决定统计口径：virtual 按虚拟模型本身聚合，candidate 按实际命中候选聚合，仅全局虚拟模型使用喵。
+	StatsLevel  VirtualModelStatsLevel `json:"stats_level" gorm:"type:varchar(16)"`
+	Version     int64                  `json:"version" gorm:"default:1"`
+	CreatedTime int64                  `json:"created_time" gorm:"bigint"`
+	UpdatedTime int64                  `json:"updated_time" gorm:"bigint"`
+	DeletedAt   gorm.DeletedAt         `json:"-" gorm:"index"`
 }
 
 // VirtualModelCandidate 保存候选顺序和通用运行参数喵。
@@ -139,11 +243,20 @@ type VirtualModelCandidate struct {
 	// HedgeThreshold 连续失败自动避险阈值，达到该次数才冻结退避；零表示关闭自动避险、维持失效规则既有语义喵。
 	HedgeThreshold int `json:"hedge_threshold"`
 	// HedgeFreezeSeconds 达到连续失败阈值后的退避冻结秒数；阈值非零时必填且必须为正数喵。
-	HedgeFreezeSeconds int            `json:"hedge_freeze_seconds"`
-	Version            int64          `json:"version" gorm:"default:1"`
-	CreatedTime        int64          `json:"created_time" gorm:"bigint"`
-	UpdatedTime        int64          `json:"updated_time" gorm:"bigint"`
-	DeletedAt          gorm.DeletedAt `json:"-" gorm:"index"`
+	HedgeFreezeSeconds int `json:"hedge_freeze_seconds"`
+	// AllowCrossGroupCall 是候选级跨权限调用开关：开启时调用者没有该候选分组权限也能调用并计价喵。
+	// 只对内部候选有意义，自定义候选没有分组概念，保存时忽略该字段喵。
+	AllowCrossGroupCall bool `json:"allow_cross_group_call"`
+	// MaskFields 保存该候选要脱敏的元素列表（JSON 数组文本），只对普通用户生效，管理员始终看完整信息喵。
+	// 用文本列而不是 JSON 列，是为了同时兼容 SQLite、MySQL 与 PostgreSQL 喵。
+	MaskFields string `json:"mask_fields" gorm:"type:text"`
+	// Importable 控制该候选是否允许被普通用户导入到自己的虚拟模型里喵。
+	// 喵~防御：不带 default 标签，默认值由控制面归一化给出，避免数据库默认值在三种库上表现不一致喵。
+	Importable  bool           `json:"importable"`
+	Version     int64          `json:"version" gorm:"default:1"`
+	CreatedTime int64          `json:"created_time" gorm:"bigint"`
+	UpdatedTime int64          `json:"updated_time" gorm:"bigint"`
+	DeletedAt   gorm.DeletedAt `json:"-" gorm:"index"`
 }
 
 // VirtualModelInternalCandidate 保存 new-api 内部候选的分组和真实模型喵。
@@ -356,6 +469,122 @@ func (virtualModel *VirtualModel) VirtualModelName() string {
 	return "virtual/" + virtualModel.NormalizedName
 }
 
+// IsGlobalVirtualModel 判断该模型是否为系统级全局虚拟模型喵。
+func (virtualModel *VirtualModel) IsGlobalVirtualModel() bool {
+	// 喵~防御：空对象按非全局处理，避免空指针调用方把它误判成系统级模型喵。
+	return virtualModel != nil && virtualModel.OwnerUserID == GlobalVirtualModelOwnerID
+}
+
+// VirtualModelStatsModelName 返回该模型在日志行与统计聚合里使用的模型名喵。
+// 全局虚拟模型设置了别名就用别名，否则回退为 virtual/<规范化名称>；个人模型始终返回 virtual/<规范化名称>喵。
+func (virtualModel *VirtualModel) VirtualModelStatsModelName() string {
+	// 喵~防御：空对象返回空串，避免调用方把空名字写进日志与统计喵。
+	if virtualModel == nil {
+		return ""
+	}
+	// 只有全局虚拟模型允许用别名，个人模型的别名必须被忽略以免污染既有统计口径喵。
+	if virtualModel.IsGlobalVirtualModel() {
+		trimmedAlias := strings.TrimSpace(virtualModel.Alias)
+		if trimmedAlias != "" {
+			return trimmedAlias
+		}
+	}
+	return virtualModel.VirtualModelName()
+}
+
+// ParseVirtualModelSquareGroups 解析注册地分组的 JSON 数组文本，返回去重后的分组名列表喵。
+func ParseVirtualModelSquareGroups(rawSquareGroups string) ([]string, error) {
+	// 喵~防御：空文本表示没有注册任何分组，直接返回空列表，避免对空串做 JSON 解析喵。
+	trimmedSquareGroups := strings.TrimSpace(rawSquareGroups)
+	if trimmedSquareGroups == "" {
+		return []string{}, nil
+	}
+	var parsedGroups []string
+	// 喵~防御：解析失败返回错误，让控制面拒绝保存而不是静默丢掉管理员的配置喵。
+	if parseError := common.UnmarshalJsonStr(trimmedSquareGroups, &parsedGroups); parseError != nil {
+		return nil, errors.New("注册地分组格式无效")
+	}
+	normalizedGroups := make([]string, 0, len(parsedGroups))
+	seenGroups := make(map[string]bool, len(parsedGroups))
+	for _, groupName := range parsedGroups {
+		// 喵~防御：跳过空分组名与重复项，避免注册地出现无效或重复的分组喵。
+		trimmedGroupName := strings.TrimSpace(groupName)
+		if trimmedGroupName == "" || seenGroups[trimmedGroupName] {
+			continue
+		}
+		seenGroups[trimmedGroupName] = true
+		normalizedGroups = append(normalizedGroups, trimmedGroupName)
+	}
+	return normalizedGroups, nil
+}
+
+// EncodeVirtualModelSquareGroups 把注册地分组列表编码为 JSON 数组文本喵。
+func EncodeVirtualModelSquareGroups(squareGroups []string) (string, error) {
+	// 喵~防御：空列表编码为空文本，避免写入没有意义的 "[]" 喵。
+	if len(squareGroups) == 0 {
+		return "", nil
+	}
+	encodedGroups, encodeError := common.Marshal(squareGroups)
+	// 喵~防御：编码失败向上返回错误，避免把半截文本写进数据库喵。
+	if encodeError != nil {
+		return "", encodeError
+	}
+	return string(encodedGroups), nil
+}
+
+// ParseVirtualModelMaskFields 解析候选脱敏元素列表，只保留白名单里的值喵。
+func ParseVirtualModelMaskFields(rawMaskFields string) ([]VirtualModelMaskField, error) {
+	// 喵~防御：空文本表示不脱敏，直接返回空列表，避免对空串做 JSON 解析喵。
+	trimmedMaskFields := strings.TrimSpace(rawMaskFields)
+	if trimmedMaskFields == "" {
+		return []VirtualModelMaskField{}, nil
+	}
+	var parsedFields []VirtualModelMaskField
+	// 喵~防御：解析失败返回错误，让控制面拒绝保存而不是静默丢掉脱敏配置喵。
+	if parseError := common.UnmarshalJsonStr(trimmedMaskFields, &parsedFields); parseError != nil {
+		return nil, errors.New("候选脱敏元素格式无效")
+	}
+	normalizedFields := make([]VirtualModelMaskField, 0, len(parsedFields))
+	seenFields := make(map[VirtualModelMaskField]bool, len(parsedFields))
+	for _, maskField := range parsedFields {
+		// 喵~防御：白名单之外的元素一律拒绝，避免脱敏配置被写入未知键导致读取方误判喵。
+		if !allowedVirtualModelMaskFields[maskField] {
+			return nil, errors.New("候选脱敏元素无效")
+		}
+		// 喵~防御：重复元素只保留一份，避免保存出冗余配置喵。
+		if seenFields[maskField] {
+			continue
+		}
+		seenFields[maskField] = true
+		normalizedFields = append(normalizedFields, maskField)
+	}
+	return normalizedFields, nil
+}
+
+// EncodeVirtualModelMaskFields 把候选脱敏元素列表编码为 JSON 数组文本喵。
+func EncodeVirtualModelMaskFields(maskFields []VirtualModelMaskField) (string, error) {
+	// 喵~防御：空列表编码为空文本，避免写入没有意义的 "[]" 喵。
+	if len(maskFields) == 0 {
+		return "", nil
+	}
+	encodedFields, encodeError := common.Marshal(maskFields)
+	// 喵~防御：编码失败向上返回错误，避免把半截文本写进数据库喵。
+	if encodeError != nil {
+		return "", encodeError
+	}
+	return string(encodedFields), nil
+}
+
+// HasVirtualModelMaskField 判断候选是否隐藏了指定元素；解析失败时按不隐藏处理喵。
+func HasVirtualModelMaskField(rawMaskFields string, maskField VirtualModelMaskField) bool {
+	parsedFields, parseError := ParseVirtualModelMaskFields(rawMaskFields)
+	// 喵~防御：配置损坏时按不隐藏处理，宁可多展示也不要让脱敏配置失效后无法排查喵。
+	if parseError != nil {
+		return false
+	}
+	return slices.Contains(parsedFields, maskField)
+}
+
 // VirtualModelProbeKey 返回虚拟模型在性能统计表里的统计键，形如 virtual/<模型编号>喵。
 // 键必须按模型编号而不是按名字构造：虚拟模型名只在单个用户内部唯一，
 // 不同用户允许存在同名模型，若用「virtual/<名字>」当键，
@@ -429,8 +658,8 @@ func ValidateVirtualModelRetryMinIntervalSeconds(value string) error {
 
 // ValidateVirtualModelConfiguration 校验保存前的模型配置和系统硬上限喵。
 func ValidateVirtualModelConfiguration(virtualModel *VirtualModel) error {
-	// 喵~防御：拒绝空对象和非法所有者，避免绕过用户隔离喵。
-	if virtualModel == nil || virtualModel.OwnerUserID <= 0 {
+	// 喵~防御：拒绝空对象和负数所有者；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if virtualModel == nil || virtualModel.OwnerUserID < GlobalVirtualModelOwnerID {
 		return errors.New("虚拟模型所有者无效")
 	}
 	if _, err := NormalizeVirtualModelName(virtualModel.NormalizedName); err != nil {
@@ -457,6 +686,47 @@ func ValidateVirtualModelConfiguration(virtualModel *VirtualModel) error {
 		virtualModel.StreamCutAction != VirtualModelActionPassthrough {
 		return errors.New("虚拟模型断流处理措施无效")
 	}
+	// 喵~防御：别名超长会让统计表写入失败，必须在保存前拒绝喵。
+	if len([]rune(strings.TrimSpace(virtualModel.Alias))) > VirtualModelMaxAliasLength {
+		return errors.New("虚拟模型别名过长")
+	}
+	// 喵~防御：简介与图标键名超长会污染模型广场展示，必须在保存前拒绝喵。
+	if len([]rune(virtualModel.Description)) > VirtualModelMaxDescriptionLength {
+		return errors.New("虚拟模型简介过长")
+	}
+	if len([]rune(virtualModel.Icon)) > VirtualModelMaxIconLength {
+		return errors.New("虚拟模型图标键名过长")
+	}
+	// 喵~防御：注册地分组必须是合法 JSON 数组，且数量不能超过上限，避免执行期反复解析超大文本喵。
+	squareGroups, squareGroupsError := ParseVirtualModelSquareGroups(virtualModel.SquareGroups)
+	if squareGroupsError != nil {
+		return squareGroupsError
+	}
+	if len(squareGroups) > VirtualModelMaxSquareGroupCount {
+		return errors.New("虚拟模型注册地分组数量超出允许范围")
+	}
+	// 喵~防御：计费方式只认两个枚举值，空值按按候选价格处理以兼容历史数据喵。
+	if virtualModel.PricingMode != "" &&
+		virtualModel.PricingMode != VirtualModelPricingCandidate &&
+		virtualModel.PricingMode != VirtualModelPricingFixed {
+		return errors.New("虚拟模型计费方式无效")
+	}
+	// 喵~防御：统计级别只认两个枚举值，空值按按虚拟模型本身处理以兼容历史数据喵。
+	if virtualModel.StatsLevel != "" &&
+		virtualModel.StatsLevel != VirtualModelStatsVirtual &&
+		virtualModel.StatsLevel != VirtualModelStatsCandidate {
+		return errors.New("虚拟模型统计级别无效")
+	}
+	// 喵~防御：独立定价的每项价格必须是非负有限数且不超过上界，避免计费换算出现负价、NaN 或溢出喵。
+	for _, configuredPrice := range []float64{virtualModel.InputPrice, virtualModel.OutputPrice, virtualModel.CacheReadPrice, virtualModel.CacheWritePrice, virtualModel.PerCallPrice} {
+		if math.IsNaN(configuredPrice) || math.IsInf(configuredPrice, 0) || configuredPrice < 0 || configuredPrice > VirtualModelMaxPriceValue {
+			return errors.New("虚拟模型独立定价超出允许范围")
+		}
+	}
+	// 喵~防御：开启独立定价时必须至少给出按次单价或输入价，否则请求会算出零价喵。
+	if virtualModel.PricingMode == VirtualModelPricingFixed && virtualModel.PerCallPrice <= 0 && virtualModel.InputPrice <= 0 {
+		return errors.New("虚拟模型独立定价至少需要按次单价或输入价")
+	}
 	return nil
 }
 
@@ -479,6 +749,10 @@ func ValidateVirtualModelCandidate(candidate *VirtualModelCandidate) error {
 	}
 	if candidate.SourceType != VirtualModelSourceInternal && candidate.SourceType != VirtualModelSourceCustom {
 		return errors.New("虚拟模型候选来源无效")
+	}
+	// 喵~防御：脱敏元素必须是白名单里的合法 JSON 数组，避免写入未知键导致读取方误判喵。
+	if _, maskFieldsError := ParseVirtualModelMaskFields(candidate.MaskFields); maskFieldsError != nil {
+		return maskFieldsError
 	}
 	return nil
 }
@@ -535,6 +809,78 @@ func GetEnabledVirtualModelByOwnerName(ownerUserID int, normalizedName string) (
 	return virtualModel, queryError
 }
 
+// GetEnabledGlobalVirtualModelByName 按规范化名称读取启用中的系统级全局虚拟模型喵。
+// 全局模型不属于任何用户，调用者只需要名字即可定位，因此这里不接收属主参数喵。
+func GetEnabledGlobalVirtualModelByName(normalizedName string) (*VirtualModel, error) {
+	// 喵~防御：空名称直接拒绝，避免空条件查询命中任意全局模型喵。
+	if normalizedName == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	virtualModel := &VirtualModel{}
+	// 只认系统级属主与启用状态，停用与不存在的模型返回同一种未找到错误，避免枚举喵。
+	queryError := DB.Where("owner_user_id = ? AND normalized_name = ? AND enabled = ?", GlobalVirtualModelOwnerID, normalizedName, true).First(virtualModel).Error
+	return virtualModel, queryError
+}
+
+// GetGlobalVirtualModels 读取全部系统级全局虚拟模型，按编号倒序排列喵。
+func GetGlobalVirtualModels() ([]VirtualModel, error) {
+	virtualModels := make([]VirtualModel, 0)
+	// 只查系统级属主，个人虚拟模型不会出现在管理员的全局列表里喵。
+	queryError := DB.Where("owner_user_id = ?", GlobalVirtualModelOwnerID).Order("id desc").Find(&virtualModels).Error
+	return virtualModels, queryError
+}
+
+// GetGlobalVirtualModelByID 读取单个系统级全局虚拟模型，编号非法或不属于系统级时返回未找到喵。
+func GetGlobalVirtualModelByID(virtualModelID int) (*VirtualModel, error) {
+	// 喵~防御：非法编号直接拒绝，避免空条件查询喵。
+	if virtualModelID <= 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	virtualModel := &VirtualModel{}
+	queryError := DB.Where("id = ? AND owner_user_id = ?", virtualModelID, GlobalVirtualModelOwnerID).First(virtualModel).Error
+	return virtualModel, queryError
+}
+
+// IsVirtualModelNameTaken 判断规范化名称是否已被任何虚拟模型占用，系统级与个人级都算喵。
+// excludeVirtualModelID 用于改名时排除自身，零表示不排除喵。
+func IsVirtualModelNameTaken(normalizedName string, excludeVirtualModelID int) (bool, error) {
+	// 喵~防御：空名称直接判为未占用，避免空条件把全部模型都算成占用喵。
+	if normalizedName == "" {
+		return false, nil
+	}
+	nameQuery := DB.Model(&VirtualModel{}).Where("normalized_name = ?", normalizedName)
+	// 改名时必须排除自身，否则模型不改名也会被自己的旧名字挡住喵。
+	if excludeVirtualModelID > 0 {
+		nameQuery = nameQuery.Where("id <> ?", excludeVirtualModelID)
+	}
+	var existingModelCount int64
+	// 喵~防御：计数查询失败向上返回错误，调用方必须拒绝保存而不是当作未占用喵。
+	if countError := nameQuery.Count(&existingModelCount).Error; countError != nil {
+		return false, countError
+	}
+	return existingModelCount > 0, nil
+}
+
+// IsGlobalVirtualModelNameTaken 判断规范化名称是否已被系统级全局虚拟模型占用喵。
+// excludeVirtualModelID 用于改名时排除自身，零表示不排除喵。
+func IsGlobalVirtualModelNameTaken(normalizedName string, excludeVirtualModelID int) (bool, error) {
+	// 喵~防御：空名称直接判为未占用，避免空条件把全部全局模型都算成占用喵。
+	if normalizedName == "" {
+		return false, nil
+	}
+	nameQuery := DB.Model(&VirtualModel{}).Where("owner_user_id = ? AND normalized_name = ?", GlobalVirtualModelOwnerID, normalizedName)
+	// 改名时必须排除自身，否则全局模型不改名也会被自己的旧名字挡住喵。
+	if excludeVirtualModelID > 0 {
+		nameQuery = nameQuery.Where("id <> ?", excludeVirtualModelID)
+	}
+	var existingModelCount int64
+	// 喵~防御：计数查询失败向上返回错误，调用方必须拒绝保存而不是当作未占用喵。
+	if countError := nameQuery.Count(&existingModelCount).Error; countError != nil {
+		return false, countError
+	}
+	return existingModelCount > 0, nil
+}
+
 // VirtualModelCandidateSnapshot 保存一次虚拟模型请求的候选不可变执行配置喵。
 type VirtualModelCandidateSnapshot struct {
 	CandidateID        int                    // 候选唯一编号，用于冻结、规则和审计关联喵。
@@ -557,6 +903,12 @@ type VirtualModelCandidateSnapshot struct {
 	AuthStyle          VirtualModelAuthStyle  // 自定义候选认证头样式喵。
 	// UpstreamModelID 引用用户上游模型条目，自定义候选专用；非空时凭据以条目为准喵。
 	UpstreamModelID *int64
+	// AllowCrossGroupCall 是候选级跨权限调用开关，开启时调用者没有该候选分组权限也能调用并计价喵。
+	AllowCrossGroupCall bool
+	// MaskFields 是候选级脱敏元素列表的原始 JSON 文本，执行层与展示层按需解析喵。
+	MaskFields string
+	// Importable 控制该候选是否允许被普通用户导入到自己名下喵。
+	Importable bool
 }
 
 // VirtualModelInternalCandidateSnapshot 保留旧名称兼容现有内部候选调用代码喵。
@@ -585,7 +937,7 @@ func GetEnabledVirtualModelCandidateSnapshotsWithDB(database *gorm.DB, virtualMo
 	}
 	candidateSnapshots := make([]VirtualModelCandidateSnapshot, 0)
 	queryError := database.Model(&VirtualModelCandidate{}).
-		Select("virtual_model_candidates.id AS candidate_id, virtual_model_candidates.virtual_model_id, virtual_model_candidates.stable_order, virtual_model_candidates.source_type, virtual_model_candidates.enabled, virtual_model_candidates.max_retries, virtual_model_candidates.timeout_seconds, virtual_model_candidates.hedge_threshold, virtual_model_candidates.hedge_freeze_seconds, virtual_model_internal_candidates.group_name, CASE WHEN virtual_model_candidates.source_type = ? THEN virtual_model_internal_candidates.real_model_name ELSE virtual_model_custom_candidates.real_model_name END AS real_model_name, virtual_model_custom_candidates.encrypted_base_url, virtual_model_custom_candidates.base_url_summary, virtual_model_custom_candidates.base_url_fingerprint, virtual_model_custom_candidates.encrypted_api_key, virtual_model_custom_candidates.api_key_fingerprint, virtual_model_custom_candidates.credential_version, virtual_model_custom_candidates.auth_style, virtual_model_custom_candidates.upstream_model_id", VirtualModelSourceInternal).
+		Select("virtual_model_candidates.id AS candidate_id, virtual_model_candidates.virtual_model_id, virtual_model_candidates.stable_order, virtual_model_candidates.source_type, virtual_model_candidates.enabled, virtual_model_candidates.max_retries, virtual_model_candidates.timeout_seconds, virtual_model_candidates.hedge_threshold, virtual_model_candidates.hedge_freeze_seconds, virtual_model_candidates.allow_cross_group_call, virtual_model_candidates.mask_fields, virtual_model_candidates.importable, virtual_model_internal_candidates.group_name, CASE WHEN virtual_model_candidates.source_type = ? THEN virtual_model_internal_candidates.real_model_name ELSE virtual_model_custom_candidates.real_model_name END AS real_model_name, virtual_model_custom_candidates.encrypted_base_url, virtual_model_custom_candidates.base_url_summary, virtual_model_custom_candidates.base_url_fingerprint, virtual_model_custom_candidates.encrypted_api_key, virtual_model_custom_candidates.api_key_fingerprint, virtual_model_custom_candidates.credential_version, virtual_model_custom_candidates.auth_style, virtual_model_custom_candidates.upstream_model_id", VirtualModelSourceInternal).
 		Joins("LEFT JOIN virtual_model_internal_candidates ON virtual_model_internal_candidates.candidate_id = virtual_model_candidates.id AND virtual_model_candidates.source_type = ?", VirtualModelSourceInternal).
 		Joins("LEFT JOIN virtual_model_custom_candidates ON virtual_model_custom_candidates.candidate_id = virtual_model_candidates.id AND virtual_model_candidates.source_type = ?", VirtualModelSourceCustom).
 		Where("virtual_model_candidates.virtual_model_id = ? AND virtual_model_candidates.enabled = ?", virtualModelID, true).
@@ -702,8 +1054,8 @@ func GetActiveVirtualModelManualFreezes(candidateIDs []int, currentTimestamp int
 
 // GetVirtualModelCustomFreezeStates 使用给定数据库连接查询当前用户可见自定义候选身份的自动冻结状态喵。
 func GetVirtualModelCustomFreezeStatesWithDB(database *gorm.DB, ownerUserID int, identityDigests []string, currentTimestamp int64) (map[string]VirtualModelCustomFreezeState, error) {
-	// 喵~防御：无效 owner、空身份集合或非法时间不执行查询，避免跨用户或全表读取喵。
-	if ownerUserID <= 0 || len(identityDigests) == 0 || currentTimestamp <= 0 {
+	// 喵~防御：负数 owner、空身份集合或非法时间不执行查询，避免跨用户或全表读取；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || len(identityDigests) == 0 || currentTimestamp <= 0 {
 		return map[string]VirtualModelCustomFreezeState{}, nil
 	}
 	// 喵~防御：数据库连接为空时拒绝查询，避免运行时空指针或绕过调用方事务边界喵。
@@ -729,8 +1081,8 @@ func GetVirtualModelCustomFreezeStates(ownerUserID int, identityDigests []string
 
 // UpsertVirtualModelCustomFreezeState 使用给定数据库连接在 owner 范围内更新自定义上游自动冻结状态喵。
 func UpsertVirtualModelCustomFreezeStateWithDB(database *gorm.DB, ownerUserID int, identityDigest string, frozenUntil int64, failureClass string, currentTimestamp int64) error {
-	// 喵~防御：缺少身份、所有者或时间时拒绝写入，避免创建无法隔离或永不过期的冻结状态喵。
-	if ownerUserID <= 0 || strings.TrimSpace(identityDigest) == "" || frozenUntil <= currentTimestamp || currentTimestamp <= 0 {
+	// 喵~防御：缺少身份、负数所有者或时间时拒绝写入，避免创建无法隔离或永不过期的冻结状态；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || strings.TrimSpace(identityDigest) == "" || frozenUntil <= currentTimestamp || currentTimestamp <= 0 {
 		return errors.New("virtual model custom freeze state is invalid")
 	}
 	// 喵~防御：数据库连接为空时拒绝写入，避免运行时空指针或绕过调用方事务边界喵。
@@ -767,8 +1119,8 @@ func RecordVirtualModelCustomFailureWithDB(database *gorm.DB, ownerUserID int, i
 	if database == nil {
 		return false, errors.New("virtual model database is unavailable")
 	}
-	// 喵~防御：缺少身份、所有者或非正阈值时按无操作处理，调用方按普通失败路径继续喵。
-	if ownerUserID <= 0 || strings.TrimSpace(identityDigest) == "" || threshold <= 0 || currentTimestamp <= 0 {
+	// 喵~防御：缺少身份、负数所有者或非正阈值时按无操作处理，调用方按普通失败路径继续；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || strings.TrimSpace(identityDigest) == "" || threshold <= 0 || currentTimestamp <= 0 {
 		return false, nil
 	}
 	// 喵~防御：先尝试"未达阈值"的那条 UPDATE，再用"已达阈值"的 UPDATE 兜底，
@@ -888,8 +1240,8 @@ func RecordVirtualModelRuleFailureWithDB(database *gorm.DB, ownerUserID int, can
 	if database == nil {
 		return false, errors.New("virtual model database is unavailable")
 	}
-	// 喵~防御：非法参数按无操作处理，保持与调用方既有失败路径兼容喵。
-	if ownerUserID <= 0 || strings.TrimSpace(candidateKey) == "" || ruleOrder < 0 || threshold <= 0 || currentTimestamp <= 0 {
+	// 喵~防御：非法参数按无操作处理，保持与调用方既有失败路径兼容；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || strings.TrimSpace(candidateKey) == "" || ruleOrder < 0 || threshold <= 0 || currentTimestamp <= 0 {
 		return false, nil
 	}
 	session := database.Session(&gorm.Session{SkipDefaultTransaction: true})
@@ -981,8 +1333,8 @@ func ClearVirtualModelRuleFailureCountersWithDB(database *gorm.DB, ownerUserID i
 	if database == nil {
 		return nil
 	}
-	// 喵~防御：非法参数无需触发写库喵。
-	if ownerUserID <= 0 || strings.TrimSpace(candidateKey) == "" {
+	// 喵~防御：非法参数无需触发写库；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || strings.TrimSpace(candidateKey) == "" {
 		return nil
 	}
 	return database.Where("owner_user_id = ? AND candidate_key = ?", ownerUserID, candidateKey).Delete(&VirtualModelRuleFailureCounter{}).Error
@@ -995,8 +1347,8 @@ func ClearVirtualModelRuleFailureCounters(ownerUserID int, candidateKey string) 
 
 // ClearVirtualModelCustomFreezeState 使用给定数据库连接仅清除本次调用开始前已存在的自动冻结状态喵。
 func ClearVirtualModelCustomFreezeStateWithDB(database *gorm.DB, ownerUserID int, identityDigest string, expectedUpdatedTime int64, currentTimestamp int64) error {
-	// 喵~防御：无效输入无需触发写库，调用方成功路径可安全忽略该空操作喵。
-	if ownerUserID <= 0 || strings.TrimSpace(identityDigest) == "" || expectedUpdatedTime <= 0 || currentTimestamp <= 0 {
+	// 喵~防御：无效输入无需触发写库，调用方成功路径可安全忽略该空操作；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || strings.TrimSpace(identityDigest) == "" || expectedUpdatedTime <= 0 || currentTimestamp <= 0 {
 		return nil
 	}
 	// 喵~防御：数据库连接为空时拒绝写入，避免运行时空指针或绕过调用方事务边界喵。
@@ -1015,8 +1367,8 @@ func ClearVirtualModelCustomFreezeState(ownerUserID int, identityDigest string, 
 
 // GetActiveVirtualModelInternalFreezeStatesWithDB 使用给定数据库连接查询当前用户可见内部候选的自动冻结状态喵。
 func GetActiveVirtualModelInternalFreezeStatesWithDB(database *gorm.DB, ownerUserID int, candidateIDs []int, currentTimestamp int64) (map[int]VirtualModelInternalFreezeState, error) {
-	// 喵~防御：无效 owner、空候选集合或非法时间不执行查询，避免跨用户或全表读取喵。
-	if ownerUserID <= 0 || len(candidateIDs) == 0 || currentTimestamp <= 0 {
+	// 喵~防御：负数 owner、空候选集合或非法时间不执行查询，避免跨用户或全表读取；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || len(candidateIDs) == 0 || currentTimestamp <= 0 {
 		return map[int]VirtualModelInternalFreezeState{}, nil
 	}
 	// 喵~防御：数据库连接为空时拒绝查询，避免运行时空指针或绕过调用方事务边界喵。
@@ -1042,8 +1394,8 @@ func GetActiveVirtualModelInternalFreezeStates(ownerUserID int, candidateIDs []i
 
 // UpsertVirtualModelInternalFreezeStateWithDB 使用给定数据库连接在 owner 范围内更新内部候选的自动冻结状态喵。
 func UpsertVirtualModelInternalFreezeStateWithDB(database *gorm.DB, ownerUserID int, candidateID int, frozenUntil int64, failureClass string, currentTimestamp int64) error {
-	// 喵~防御：缺少所有者、候选编号或时间时拒绝写入，避免创建无法隔离或永不过期的冻结状态喵。
-	if ownerUserID <= 0 || candidateID <= 0 || frozenUntil <= currentTimestamp || currentTimestamp <= 0 {
+	// 喵~防御：缺少负数所有者、候选编号或时间时拒绝写入，避免创建无法隔离或永不过期的冻结状态；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || candidateID <= 0 || frozenUntil <= currentTimestamp || currentTimestamp <= 0 {
 		return errors.New("virtual model internal freeze state is invalid")
 	}
 	// 喵~防御：数据库连接为空时拒绝写入，避免运行时空指针或绕过调用方事务边界喵。
@@ -1081,8 +1433,8 @@ func RecordVirtualModelInternalFailureWithDB(database *gorm.DB, ownerUserID int,
 	if database == nil {
 		return false, errors.New("virtual model database is unavailable")
 	}
-	// 喵~防御：非正阈值或非法参数按无操作处理，保持与调用方既有失败路径兼容喵。
-	if ownerUserID <= 0 || candidateID <= 0 || threshold <= 0 || currentTimestamp <= 0 {
+	// 喵~防御：非正阈值或非法参数按无操作处理，保持与调用方既有失败路径兼容；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || candidateID <= 0 || threshold <= 0 || currentTimestamp <= 0 {
 		return false, nil
 	}
 	session := database.Session(&gorm.Session{SkipDefaultTransaction: true})
@@ -1186,8 +1538,8 @@ func RecordVirtualModelInternalFailureWithDB(database *gorm.DB, ownerUserID int,
 
 // ClearVirtualModelInternalFreezeStateWithDB 使用给定数据库连接仅清除本次调用开始前已存在的内部候选自动冻结状态喵。
 func ClearVirtualModelInternalFreezeStateWithDB(database *gorm.DB, ownerUserID int, candidateID int, expectedUpdatedTime int64, currentTimestamp int64) error {
-	// 喵~防御：无效输入无需触发写库，调用方成功路径可安全忽略该空操作喵。
-	if ownerUserID <= 0 || candidateID <= 0 || expectedUpdatedTime <= 0 || currentTimestamp <= 0 {
+	// 喵~防御：无效输入无需触发写库，调用方成功路径可安全忽略该空操作；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || candidateID <= 0 || expectedUpdatedTime <= 0 || currentTimestamp <= 0 {
 		return nil
 	}
 	// 喵~防御：数据库连接为空时拒绝写入，避免运行时空指针或绕过调用方事务边界喵。
@@ -1205,8 +1557,8 @@ func ClearVirtualModelInternalFreezeState(ownerUserID int, candidateID int, expe
 
 // DeleteVirtualModelByOwnerWithVersion 在版本匹配时事务删除所有关联数据并写入不可还原审计喵。
 func DeleteVirtualModelByOwnerWithVersion(virtualModelID int, ownerUserID int, operatorID int, expectedVersion int64) error {
-	// 喵~防御：无效身份、资源编号或版本拒绝执行，避免误删或陈旧页面删除新配置喵。
-	if virtualModelID <= 0 || ownerUserID <= 0 || operatorID <= 0 || expectedVersion <= 0 {
+	// 喵~防御：无效身份、资源编号或版本拒绝执行，避免误删或陈旧页面删除新配置；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if virtualModelID <= 0 || ownerUserID < GlobalVirtualModelOwnerID || operatorID <= 0 || expectedVersion <= 0 {
 		return gorm.ErrRecordNotFound
 	}
 	transactionError := DB.Transaction(func(tx *gorm.DB) error {
@@ -1292,8 +1644,8 @@ func DeleteVirtualModelCandidateRuntimeState(database *gorm.DB, ownerUserID int,
 	if database == nil {
 		return errors.New("virtual model database is unavailable")
 	}
-	// 喵~防御：所有者、模型编号或候选编号无效时按无操作处理，避免空条件生成全表删除喵。
-	if ownerUserID <= 0 || virtualModelID <= 0 || candidateID <= 0 {
+	// 喵~防御：负数所有者、模型编号或候选编号无效时按无操作处理，避免空条件生成全表删除；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || virtualModelID <= 0 || candidateID <= 0 {
 		return nil
 	}
 	// 候选节点在 perf_metrics 的探测键与 distributor.go 记录口径一致：virtual/<模型id>/candidate/<候选id>喵。
@@ -1323,8 +1675,8 @@ func DeleteVirtualModelCandidateRuntimeState(database *gorm.DB, ownerUserID int,
 
 // DeleteVirtualModelByOwner 在事务内删除所有关联数据并写入不可还原审计喵。
 func DeleteVirtualModelByOwner(virtualModelID int, ownerUserID int, operatorID int) error {
-	// 喵~防御：兼容旧调用方时先按当前版本读取再执行版本化删除，避免复制一套删除逻辑喵。
-	if virtualModelID <= 0 || ownerUserID <= 0 || operatorID <= 0 {
+	// 喵~防御：兼容旧调用方时先按当前版本读取再执行版本化删除，避免复制一套删除逻辑；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if virtualModelID <= 0 || ownerUserID < GlobalVirtualModelOwnerID || operatorID <= 0 {
 		return gorm.ErrRecordNotFound
 	}
 	virtualModel := &VirtualModel{}

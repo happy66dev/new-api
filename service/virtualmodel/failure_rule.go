@@ -181,8 +181,8 @@ func RecordCandidateRuleConsecutiveFailure(ownerUserID int, candidate model.Virt
 	if decision.FreezeSeconds <= 0 {
 		return false, nil
 	}
-	// 喵~防御：非法用户、候选或时间戳一律不落库，避免产生无法归属的计数行喵。
-	if ownerUserID <= 0 || candidate.CandidateID <= 0 || currentTimestamp <= 0 {
+	// 喵~防御：负数用户、非法候选或时间戳一律不落库，避免产生无法归属的计数行；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < model.GlobalVirtualModelOwnerID || candidate.CandidateID <= 0 || currentTimestamp <= 0 {
 		return false, nil
 	}
 	return model.RecordVirtualModelRuleFailure(ownerUserID, RuleFailureCandidateKey(candidate), decision.RuleOrder, decision.ConsecutiveFailureThreshold, currentTimestamp)
@@ -210,8 +210,8 @@ func RuleFailureCandidateKey(candidate model.VirtualModelCandidateSnapshot) stri
 // 4xx 豁免失败同样直接返回 false：被豁免的失败不参与连续计数（不 +1）也不打断连续序列（不清零）喵；
 // 达到阈值时按候选来源写入对应冻结状态并返回 true，未达阈值仅累计计数返回 false喵。
 func RecordCandidateAutoHedge(ownerUserID int, candidate model.VirtualModelCandidateSnapshot, failure CandidateFailure, currentTimestamp int64) (bool, error) {
-	// 喵~防御：候选未配置连续失败阈值或参数非法时视为无操作，保持既有失败语义喵。
-	if ownerUserID <= 0 || candidate.CandidateID <= 0 || candidate.HedgeThreshold <= 0 || currentTimestamp <= 0 {
+	// 喵~防御：候选未配置连续失败阈值或参数非法时视为无操作，保持既有失败语义；属主 0 表示系统级全局虚拟模型，是合法值喵。
+	if ownerUserID < model.GlobalVirtualModelOwnerID || candidate.CandidateID <= 0 || candidate.HedgeThreshold <= 0 || currentTimestamp <= 0 {
 		return false, nil
 	}
 	// 4xx 客户端错误属于用户侧问题，豁免不计入连续失败喵。

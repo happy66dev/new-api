@@ -79,8 +79,9 @@ func TestDeleteVirtualModelCandidateRuntimeStateGuards(t *testing.T) {
 	// 空数据库连接必须返回错误，避免调用方把空操作误当成功喵。
 	err := DeleteVirtualModelCandidateRuntimeState(nil, 7, 9, 13)
 	require.Error(t, err)
-	// 非法属主、模型编号或候选编号按无操作处理，返回 nil 且不抛错喵。
-	require.NoError(t, DeleteVirtualModelCandidateRuntimeState(&gorm.DB{}, 0, 9, 13))
+	// 负数属主、模型编号或候选编号非法时按无操作处理，返回 nil 且不抛错喵。
+	// 属主 0 是系统级全局虚拟模型的合法属主，不能再当作非法输入喵。
+	require.NoError(t, DeleteVirtualModelCandidateRuntimeState(&gorm.DB{}, -1, 9, 13))
 	require.NoError(t, DeleteVirtualModelCandidateRuntimeState(&gorm.DB{}, 7, 0, 13))
 	require.NoError(t, DeleteVirtualModelCandidateRuntimeState(&gorm.DB{}, 7, 9, 0))
 }

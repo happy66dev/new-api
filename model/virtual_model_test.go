@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -50,11 +51,59 @@ func TestValidateVirtualModelConfiguration(t *testing.T) {
 	if err := ValidateVirtualModelConfiguration(validModel); err != nil {
 		t.Fatalf("valid model rejected: %v", err)
 	}
-	// 空所有者必须被拒绝，防止客户端伪造或遗漏 owner 条件喵。
+	// 负数所有者必须被拒绝，防止客户端伪造或遗漏 owner 条件喵。
 	invalidOwner := *validModel
-	invalidOwner.OwnerUserID = 0
+	invalidOwner.OwnerUserID = -1
 	if err := ValidateVirtualModelConfiguration(&invalidOwner); err == nil {
-		t.Fatal("model without owner should be rejected")
+		t.Fatal("model with negative owner should be rejected")
+	}
+	// 属主 0 表示系统级全局虚拟模型，必须通过校验喵。
+	globalModel := *validModel
+	globalModel.OwnerUserID = GlobalVirtualModelOwnerID
+	if err := ValidateVirtualModelConfiguration(&globalModel); err != nil {
+		t.Fatalf("global model rejected: %v", err)
+	}
+	// 开启独立定价但没有给出任何价格时必须拒绝，避免请求算出零价喵。
+	fixedWithoutPrice := globalModel
+	fixedWithoutPrice.PricingMode = VirtualModelPricingFixed
+	if err := ValidateVirtualModelConfiguration(&fixedWithoutPrice); err == nil {
+		t.Fatal("fixed pricing without any price should be rejected")
+	}
+	// 独立定价给出按次单价后必须通过校验喵。
+	fixedWithPrice := fixedWithoutPrice
+	fixedWithPrice.PerCallPrice = 0.5
+	if err := ValidateVirtualModelConfiguration(&fixedWithPrice); err != nil {
+		t.Fatalf("fixed pricing with per-call price rejected: %v", err)
+	}
+	// 负价格必须被拒绝，避免计费出现负额度喵。
+	negativePrice := fixedWithPrice
+	negativePrice.InputPrice = -1
+	if err := ValidateVirtualModelConfiguration(&negativePrice); err == nil {
+		t.Fatal("negative price should be rejected")
+	}
+	// 未知统计级别枚举必须被拒绝，避免统计口径落到未实现的分支喵。
+	invalidStatsLevel := *validModel
+	invalidStatsLevel.StatsLevel = "unknown"
+	if err := ValidateVirtualModelConfiguration(&invalidStatsLevel); err == nil {
+		t.Fatal("unknown stats level should be rejected")
+	}
+	// 未知计费方式枚举必须被拒绝，避免计费口径落到未实现的分支喵。
+	invalidPricingMode := *validModel
+	invalidPricingMode.PricingMode = "unknown"
+	if err := ValidateVirtualModelConfiguration(&invalidPricingMode); err == nil {
+		t.Fatal("unknown pricing mode should be rejected")
+	}
+	// 注册地分组不是合法 JSON 数组时必须被拒绝，避免执行期解析失败喵。
+	invalidSquareGroups := *validModel
+	invalidSquareGroups.SquareGroups = "not-json"
+	if err := ValidateVirtualModelConfiguration(&invalidSquareGroups); err == nil {
+		t.Fatal("invalid square groups should be rejected")
+	}
+	// 超长别名必须被拒绝，避免统计表写入失败喵。
+	overlongAlias := *validModel
+	overlongAlias.Alias = strings.Repeat("a", VirtualModelMaxAliasLength+1)
+	if err := ValidateVirtualModelConfiguration(&overlongAlias); err == nil {
+		t.Fatal("overlong alias should be rejected")
 	}
 	// 超长循环超时必须被拒绝，防止请求占用资源无界增长喵。
 	invalidTimeout := *validModel
@@ -220,4 +269,130 @@ func TestGetActiveVirtualModelManualFreezes(t *testing.T) {
 	invalid, queryError := GetActiveVirtualModelManualFreezes([]int{1}, 0)
 	require.NoError(t, queryError)
 	require.Empty(t, invalid)
+}
+
+// TestParseVirtualModelSquareGroups 验证注册地分组的解析、去重与非法输入防御喵。
+func TestParseVirtualModelSquareGroups(t *testing.T) {
+	// 空文本表示没有注册任何分组，必须返回空列表而不是报错喵。
+	parsedGroups, parseError := ParseVirtualModelSquareGroups("  ")
+	require.NoError(t, parseError)
+	require.Empty(t, parsedGroups)
+	// 正常数组必须去重并丢掉空分组名喵。
+	parsedGroups, parseError = ParseVirtualModelSquareGroups(`["default","default"," ","vip"]`)
+	require.NoError(t, parseError)
+	require.Equal(t, []string{"default", "vip"}, parsedGroups)
+	// 非数组 JSON 必须报错，避免把损坏配置静默当成空分组喵。
+	_, parseError = ParseVirtualModelSquareGroups(`{"default":true}`)
+	require.Error(t, parseError)
+	// 非法 JSON 必须报错喵。
+	_, parseError = ParseVirtualModelSquareGroups("not-json")
+	require.Error(t, parseError)
+	// 编码后再解析必须还原同一份分组列表喵。
+	encodedGroups, encodeError := EncodeVirtualModelSquareGroups([]string{"default", "vip"})
+	require.NoError(t, encodeError)
+	roundTripGroups, roundTripError := ParseVirtualModelSquareGroups(encodedGroups)
+	require.NoError(t, roundTripError)
+	require.Equal(t, []string{"default", "vip"}, roundTripGroups)
+	// 空列表必须编码为空文本喵。
+	emptyEncoded, emptyEncodeError := EncodeVirtualModelSquareGroups(nil)
+	require.NoError(t, emptyEncodeError)
+	require.Equal(t, "", emptyEncoded)
+}
+
+// TestParseVirtualModelMaskFields 验证候选脱敏元素的白名单与去重喵。
+func TestParseVirtualModelMaskFields(t *testing.T) {
+	// 空文本表示不脱敏喵。
+	parsedFields, parseError := ParseVirtualModelMaskFields("")
+	require.NoError(t, parseError)
+	require.Empty(t, parsedFields)
+	// 白名单元素必须去重保留喵。
+	parsedFields, parseError = ParseVirtualModelMaskFields(`["model_name","model_name","price"]`)
+	require.NoError(t, parseError)
+	require.Equal(t, []VirtualModelMaskField{VirtualModelMaskModelName, VirtualModelMaskPrice}, parsedFields)
+	// 白名单之外的元素必须被拒绝喵。
+	_, parseError = ParseVirtualModelMaskFields(`["unknown_field"]`)
+	require.Error(t, parseError)
+	// 非数组 JSON 必须被拒绝喵。
+	_, parseError = ParseVirtualModelMaskFields(`"model_name"`)
+	require.Error(t, parseError)
+	// 判断函数在配置损坏时按不隐藏处理，避免脱敏配置失效后无法排查喵。
+	require.False(t, HasVirtualModelMaskField("not-json", VirtualModelMaskModelName))
+	require.True(t, HasVirtualModelMaskField(`["model_name"]`, VirtualModelMaskModelName))
+	require.False(t, HasVirtualModelMaskField(`["price"]`, VirtualModelMaskModelName))
+}
+
+// TestVirtualModelStatsModelName 验证日志与统计使用的模型名按别名回退喵。
+func TestVirtualModelStatsModelName(t *testing.T) {
+	// 空对象必须返回空串，避免把空名字写进日志喵。
+	var nilModel *VirtualModel
+	require.Equal(t, "", nilModel.VirtualModelStatsModelName())
+	// 个人模型即使带别名也必须忽略别名喵。
+	personalModel := &VirtualModel{OwnerUserID: 7, NormalizedName: "mine", Alias: "should-ignore"}
+	require.Equal(t, "virtual/mine", personalModel.VirtualModelStatsModelName())
+	// 全局模型未设别名时回退为 virtual/<名字>喵。
+	globalModel := &VirtualModel{OwnerUserID: GlobalVirtualModelOwnerID, NormalizedName: "shared"}
+	require.Equal(t, "virtual/shared", globalModel.VirtualModelStatsModelName())
+	// 全局模型设置别名后使用去掉首尾空白的别名喵。
+	globalModel.Alias = "  聚合模型  "
+	require.Equal(t, "聚合模型", globalModel.VirtualModelStatsModelName())
+	// 只有属主 0 才是全局模型喵。
+	require.True(t, globalModel.IsGlobalVirtualModel())
+	require.False(t, personalModel.IsGlobalVirtualModel())
+	require.False(t, nilModel.IsGlobalVirtualModel())
+}
+
+// TestVirtualModelNameOccupancy 验证全局与个人模型的名称占用校验喵。
+func TestVirtualModelNameOccupancy(t *testing.T) {
+	// 使用独立内存数据库，避免污染真实连接喵。
+	database, openError := gorm.Open(sqlite.Open("file:virtual-model-name-occupancy?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, openError)
+	// 保存并替换全局数据库连接，测试结束后恢复并释放喵。
+	originalDatabase := DB
+	DB = database
+	t.Cleanup(func() {
+		DB = originalDatabase
+		sqlDatabase, closeError := database.DB()
+		if closeError == nil {
+			_ = sqlDatabase.Close()
+		}
+	})
+	require.NoError(t, database.AutoMigrate(&VirtualModel{}))
+	// 个人模型与全局模型各建一个喵。
+	require.NoError(t, database.Create(&VirtualModel{OwnerUserID: 7, NormalizedName: "personal-name", DisplayName: "personal"}).Error)
+	require.NoError(t, database.Create(&VirtualModel{OwnerUserID: GlobalVirtualModelOwnerID, NormalizedName: "global-name", DisplayName: "global"}).Error)
+
+	// 全站占用校验：个人与全局的名字都算占用喵。
+	taken, takenError := IsVirtualModelNameTaken("personal-name", 0)
+	require.NoError(t, takenError)
+	require.True(t, taken)
+	taken, takenError = IsVirtualModelNameTaken("global-name", 0)
+	require.NoError(t, takenError)
+	require.True(t, taken)
+	// 未占用与空名字必须判为未占用喵。
+	taken, takenError = IsVirtualModelNameTaken("free-name", 0)
+	require.NoError(t, takenError)
+	require.False(t, taken)
+	taken, takenError = IsVirtualModelNameTaken("", 0)
+	require.NoError(t, takenError)
+	require.False(t, taken)
+	// 改名时排除自身后必须判为未占用喵。
+	var personalModel VirtualModel
+	require.NoError(t, database.Where("normalized_name = ?", "personal-name").First(&personalModel).Error)
+	taken, takenError = IsVirtualModelNameTaken("personal-name", personalModel.ID)
+	require.NoError(t, takenError)
+	require.False(t, taken)
+
+	// 全局占用校验只认系统级模型喵。
+	globalTaken, globalTakenError := IsGlobalVirtualModelNameTaken("global-name", 0)
+	require.NoError(t, globalTakenError)
+	require.True(t, globalTaken)
+	globalTaken, globalTakenError = IsGlobalVirtualModelNameTaken("personal-name", 0)
+	require.NoError(t, globalTakenError)
+	require.False(t, globalTaken)
+	// 排除自身后全局模型改名不被自己挡住喵。
+	var globalModel VirtualModel
+	require.NoError(t, database.Where("normalized_name = ?", "global-name").First(&globalModel).Error)
+	globalTaken, globalTakenError = IsGlobalVirtualModelNameTaken("global-name", globalModel.ID)
+	require.NoError(t, globalTakenError)
+	require.False(t, globalTaken)
 }

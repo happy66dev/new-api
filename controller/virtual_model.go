@@ -54,6 +54,12 @@ type virtualModelCandidateInput struct {
 	UpstreamModelID *int64 `json:"upstream_model_id,omitempty"`
 	// FrozenUntil 当前手动冻结到期时间（Unix 秒），未冻结时为零，供调用链页面展示已冻结状态喵。
 	FrozenUntil int64 `json:"frozen_until,omitempty"`
+	// AllowCrossGroupCall 是候选级跨权限调用开关，仅全局虚拟模型可配置，个人模型保存时忽略喵。
+	AllowCrossGroupCall bool `json:"allow_cross_group_call"`
+	// MaskFields 是候选级脱敏元素列表，仅全局虚拟模型可配置，个人模型保存时忽略喵。
+	MaskFields []model.VirtualModelMaskField `json:"mask_fields"`
+	// Importable 标记候选是否允许被导入，仅全局虚拟模型可配置；省略时保持候选既有值喵。
+	Importable *bool `json:"importable,omitempty"`
 	// 喵~防御：FailureRules 必须使用真实模型类型而不是 DTO，否则 GORM 会按结构体名生成 virtual_model_failure_rule_inputs 表名导致查询报 no such table。
 	FailureRules []model.VirtualModelFailureRule `json:"failure_rules,omitempty"`
 }
@@ -167,10 +173,40 @@ func parseVirtualModelID(c *gin.Context) (int, bool) {
 	return modelID, true
 }
 
-// loadOwnedVirtualModel 只使用认证用户条件读取资源喵。
-func loadOwnedVirtualModel(c *gin.Context, modelID int) (*model.VirtualModel, bool) {
+// VirtualModelGlobalScopeContextKey 是管理员全局虚拟模型路由写入的上下文键喵。
+// 只有挂在 /api/virtual-models/admin 下的路由会写入该键，普通用户路由永远读不到它喵。
+const VirtualModelGlobalScopeContextKey = "virtual_model_global_scope"
+
+// virtualModelScope 描述一次虚拟模型管理请求的属主作用域喵。
+type virtualModelScope struct {
+	// ownerUserID 是资源属主：个人请求为调用者编号，全局请求为系统级 0喵。
+	ownerUserID int
+	// operatorID 是操作人编号，只用于审计，不参与资源隔离喵。
+	operatorID int
+	// isGlobal 标记本次请求是否在管理全局虚拟模型喵。
+	isGlobal bool
+}
+
+// resolveVirtualModelScope 解析本次请求的属主作用域喵。
+func resolveVirtualModelScope(c *gin.Context) virtualModelScope {
+	// 喵~防御：上下文为空时按个人作用域处理，避免空指针导致属主条件退化成零值喵。
+	if c == nil {
+		return virtualModelScope{}
+	}
+	operatorID := c.GetInt("id")
+	// 管理员全局路由由中间件写入标记；普通路由没有该标记，永远按调用者属主隔离喵。
+	if c.GetBool(VirtualModelGlobalScopeContextKey) {
+		return virtualModelScope{ownerUserID: model.GlobalVirtualModelOwnerID, operatorID: operatorID, isGlobal: true}
+	}
+	return virtualModelScope{ownerUserID: operatorID, operatorID: operatorID}
+}
+
+// loadScopedVirtualModel 按本次请求的属主作用域读取资源喵。
+// 个人请求只读自己的模型，全局请求只读系统级模型，两种作用域互相看不见对方的资源喵。
+func loadScopedVirtualModel(c *gin.Context, modelID int) (*model.VirtualModel, bool) {
+	requestScope := resolveVirtualModelScope(c)
 	virtualModel := &model.VirtualModel{}
-	if err := model.DB.Where("id = ? AND owner_user_id = ?", modelID, c.GetInt("id")).First(virtualModel).Error; err != nil {
+	if err := model.DB.Where("id = ? AND owner_user_id = ?", modelID, requestScope.ownerUserID).First(virtualModel).Error; err != nil {
 		virtualModelNotFound(c)
 		return nil, false
 	}
@@ -207,6 +243,13 @@ func buildVirtualModelResponse(virtualModel *model.VirtualModel) (*virtualModelR
 			ID: candidate.ID, StableOrder: candidate.StableOrder, SourceType: candidate.SourceType,
 			Enabled: candidate.Enabled, MaxRetries: candidate.MaxRetries, TimeoutSeconds: candidate.TimeoutSeconds,
 			HedgeThreshold: &candidateHedgeThreshold, HedgeFreezeSeconds: &candidateHedgeFreezeSeconds,
+		}
+		// 候选级全局设置回填：导入开关用指针承载，脱敏配置解析失败时按空列表返回而不是阻断读取喵。
+		candidateImportable := candidate.Importable
+		candidateResponse.Importable = &candidateImportable
+		candidateResponse.AllowCrossGroupCall = candidate.AllowCrossGroupCall
+		if parsedMaskFields, parseMaskError := model.ParseVirtualModelMaskFields(candidate.MaskFields); parseMaskError == nil {
+			candidateResponse.MaskFields = parsedMaskFields
 		}
 		if candidate.SourceType == model.VirtualModelSourceInternal {
 			var internalCandidate model.VirtualModelInternalCandidate
@@ -290,7 +333,7 @@ func GetVirtualModel(c *gin.Context) {
 	if !ok {
 		return
 	}
-	virtualModel, ok := loadOwnedVirtualModel(c, modelID)
+	virtualModel, ok := loadScopedVirtualModel(c, modelID)
 	if !ok {
 		return
 	}
@@ -340,6 +383,15 @@ func saveVirtualModelFields(input virtualModelInput, ownerUserID int, existing *
 	if existing.ID > 0 {
 		existing.Version++
 	}
+	// 喵~防御：个人模型不得与全局虚拟模型重名，保证 virtual/<名字> 始终指向唯一模型喵。
+	globalNameTaken, globalNameError := model.IsGlobalVirtualModelNameTaken(normalizedName, existing.ID)
+	// 喵~防御：占用查询失败必须拒绝保存，避免数据库故障时写出与全局模型同名的个人模型喵。
+	if globalNameError != nil {
+		return globalNameError
+	}
+	if globalNameTaken {
+		return errors.New("virtual_model_name_conflict")
+	}
 	return model.ValidateVirtualModelConfiguration(existing)
 }
 
@@ -352,6 +404,11 @@ func CreateVirtualModel(c *gin.Context) {
 	}
 	virtualModel := &model.VirtualModel{}
 	if err := saveVirtualModelFields(input, c.GetInt("id"), virtualModel); err != nil {
+		// 喵~防御：与全局虚拟模型重名时返回受控的 409 提示，而不是把内部错误文本透给用户喵。
+		if err.Error() == "virtual_model_name_conflict" {
+			writeVirtualModelNameConflict(c)
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
@@ -394,7 +451,7 @@ func UpdateVirtualModel(c *gin.Context) {
 	if !ok {
 		return
 	}
-	virtualModel, ok := loadOwnedVirtualModel(c, modelID)
+	virtualModel, ok := loadScopedVirtualModel(c, modelID)
 	if !ok {
 		return
 	}
@@ -419,10 +476,15 @@ func UpdateVirtualModel(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"success": false, "code": "virtual_model_version_conflict", "message": "虚拟模型已被其他请求修改"})
 			return
 		}
+		// 喵~防御：改名撞上全局虚拟模型时返回受控的 409 提示，而不是把内部错误文本透给用户喵。
+		if err.Error() == "virtual_model_name_conflict" {
+			writeVirtualModelNameConflict(c)
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
-	updateResult := model.DB.Model(virtualModel).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, c.GetInt("id"), existingVersion).Select("normalized_name", "display_name", "enabled", "loop_enabled", "total_timeout_seconds", "max_loop_rounds", "fake_stream_enabled", "stream_cut_action", "stream_cut_retries", "version", "updated_time").Updates(virtualModel)
+	updateResult := model.DB.Model(virtualModel).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, resolveVirtualModelScope(c).ownerUserID, existingVersion).Select("normalized_name", "display_name", "enabled", "loop_enabled", "total_timeout_seconds", "max_loop_rounds", "fake_stream_enabled", "stream_cut_action", "stream_cut_retries", "version", "updated_time").Updates(virtualModel)
 	if updateResult.Error != nil {
 		// 改名撞上同属主的既有名称时，同样换成可读的重名提示而不是驱动原始报错喵。
 		if isVirtualModelNameConflictError(updateResult.Error) {
@@ -451,7 +513,7 @@ func DeleteVirtualModel(c *gin.Context) {
 	if !ok {
 		return
 	}
-	virtualModel, ok := loadOwnedVirtualModel(c, modelID)
+	virtualModel, ok := loadScopedVirtualModel(c, modelID)
 	if !ok {
 		return
 	}
@@ -469,7 +531,8 @@ func DeleteVirtualModel(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"success": false, "code": "virtual_model_version_conflict", "message": "虚拟模型已被其他请求修改"})
 		return
 	}
-	if err := model.DeleteVirtualModelByOwnerWithVersion(modelID, c.GetInt("id"), c.GetInt("id"), input.Version); err != nil {
+	requestScope := resolveVirtualModelScope(c)
+	if err := model.DeleteVirtualModelByOwnerWithVersion(modelID, requestScope.ownerUserID, requestScope.operatorID, input.Version); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			virtualModelNotFound(c)
 			return
@@ -492,12 +555,14 @@ func ReplaceVirtualModelCandidates(c *gin.Context) {
 	if !ok {
 		return
 	}
-	virtualModel, ok := loadOwnedVirtualModel(c, modelID)
+	virtualModel, ok := loadScopedVirtualModel(c, modelID)
 	if !ok {
 		return
 	}
 	// 候选路由目标变更时，收集需要清理 perf 内存热桶的候选探测键，待事务成功提交后统一清除喵。
-	ownerUserID := c.GetInt("id")
+	requestScope := resolveVirtualModelScope(c)
+	// 运行态清理必须用资源属主而不是调用者：全局虚拟模型的冻结与探测状态按系统级属主 0 存喵。
+	ownerUserID := requestScope.ownerUserID
 	resetProbeModelNames := make([]string, 0)
 	var input virtualModelCandidatesReplaceInput
 	if err := c.ShouldBindJSON(&input); err != nil {
@@ -518,7 +583,7 @@ func ReplaceVirtualModelCandidates(c *gin.Context) {
 	}
 	if err := model.DB.Transaction(func(tx *gorm.DB) error {
 		// 喵~防御：使用客户端读取的版本执行条件更新，避免陈旧候选链覆盖新的保存结果喵。
-		updateResult := tx.Model(&model.VirtualModel{}).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, c.GetInt("id"), input.Version).Updates(map[string]any{"version": input.Version + 1, "updated_time": common.GetTimestamp()})
+		updateResult := tx.Model(&model.VirtualModel{}).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, resolveVirtualModelScope(c).ownerUserID, input.Version).Updates(map[string]any{"version": input.Version + 1, "updated_time": common.GetTimestamp()})
 		if updateResult.Error != nil {
 			return updateResult.Error
 		}
@@ -553,7 +618,7 @@ func ReplaceVirtualModelCandidates(c *gin.Context) {
 				retainedCandidateIDs[candidateInput.ID] = struct{}{}
 			}
 			if candidateInput.ID == 0 {
-				if err := createVirtualModelCandidateWithConfig(tx, modelID, candidateIndex, candidateInput); err != nil {
+				if err := createVirtualModelCandidateWithConfig(tx, modelID, candidateIndex, candidateInput, requestScope.isGlobal); err != nil {
 					return err
 				}
 				continue
@@ -572,7 +637,7 @@ func ReplaceVirtualModelCandidates(c *gin.Context) {
 			if identityError != nil {
 				return identityError
 			}
-			if err := updateVirtualModelCandidateWithConfig(tx, &currentCandidate, candidateIndex, candidateInput); err != nil {
+			if err := updateVirtualModelCandidateWithConfig(tx, &currentCandidate, candidateIndex, candidateInput, requestScope.isGlobal); err != nil {
 				return err
 			}
 			// 路由目标变化（如内部候选把真实模型从 A 改成 B）时，清除旧目标累积到该候选 id 上的
@@ -601,7 +666,7 @@ func ReplaceVirtualModelCandidates(c *gin.Context) {
 			resetProbeModelNames = append(resetProbeModelNames, model.VirtualModelCandidateProbeKey(virtualModel.ID, removedCandidateID))
 		}
 		// 喵~防御：默认 action 与摘要只含资源编号，审计中禁止写入 URL、API Key 或规则正文喵。
-		if err := tx.Create(&model.VirtualModelAuditLog{VirtualModelID: modelID, OwnerUserID: c.GetInt("id"), OperatorID: c.GetInt("id"), Action: "candidate_chain_replace", SummaryDigest: fmt.Sprintf("candidate_count:%d", len(input.Candidates)), CreatedTime: common.GetTimestamp()}).Error; err != nil {
+		if err := tx.Create(&model.VirtualModelAuditLog{VirtualModelID: modelID, OwnerUserID: requestScope.ownerUserID, OperatorID: requestScope.operatorID, Action: "candidate_chain_replace", SummaryDigest: fmt.Sprintf("candidate_count:%d", len(input.Candidates)), CreatedTime: common.GetTimestamp()}).Error; err != nil {
 			return err
 		}
 		virtualModel.Version = input.Version + 1
@@ -648,8 +713,32 @@ func applyVirtualModelCandidateHedgeInput(candidate *model.VirtualModelCandidate
 	}
 }
 
+// applyVirtualModelCandidateGlobalInput 把全局虚拟模型专属的候选级设置写入候选喵。
+// 输入：候选实体（就地修改）与候选请求；输出：脱敏元素编码失败时的错误喵。
+// 边界条件：个人虚拟模型不调用本函数，因此这些设置不会影响既有个人模型行为喵。
+func applyVirtualModelCandidateGlobalInput(candidate *model.VirtualModelCandidate, candidateInput virtualModelCandidateInput) error {
+	// 喵~防御：候选为空时直接返回错误，避免空指针写入喵。
+	if candidate == nil {
+		return errors.New("虚拟模型候选无效")
+	}
+	candidate.AllowCrossGroupCall = candidateInput.AllowCrossGroupCall
+	encodedMaskFields, encodeError := model.EncodeVirtualModelMaskFields(candidateInput.MaskFields)
+	// 喵~防御：编码失败必须整体拒绝保存，避免写入半截脱敏配置喵。
+	if encodeError != nil {
+		return encodeError
+	}
+	candidate.MaskFields = encodedMaskFields
+	// 省略导入开关时保持候选既有值；新建候选还没有既有值，默认允许导入喵。
+	if candidateInput.Importable != nil {
+		candidate.Importable = *candidateInput.Importable
+	} else if candidate.ID == 0 {
+		candidate.Importable = true
+	}
+	return nil
+}
+
 // createVirtualModelCandidateWithConfig 创建新候选及其来源专属配置，确保整个操作受调用方事务保护喵。
-func createVirtualModelCandidateWithConfig(tx *gorm.DB, virtualModelID int, stableOrder int, candidateInput virtualModelCandidateInput) error {
+func createVirtualModelCandidateWithConfig(tx *gorm.DB, virtualModelID int, stableOrder int, candidateInput virtualModelCandidateInput, applyGlobalSettings bool) error {
 	// 喵~防御：事务连接、模型编号和顺序无效时拒绝写入，避免脱离原子更新边界喵。
 	if tx == nil || virtualModelID <= 0 || stableOrder < 0 {
 		return errors.New("虚拟模型候选无效")
@@ -657,6 +746,12 @@ func createVirtualModelCandidateWithConfig(tx *gorm.DB, virtualModelID int, stab
 	candidate := &model.VirtualModelCandidate{VirtualModelID: virtualModelID, StableOrder: stableOrder, SourceType: candidateInput.SourceType, Enabled: candidateInput.Enabled, MaxRetries: candidateInput.MaxRetries, TimeoutSeconds: candidateInput.TimeoutSeconds, Version: 1, CreatedTime: common.GetTimestamp(), UpdatedTime: common.GetTimestamp()}
 	// 新建候选没有既有避险配置，只有请求显式提供时才写入，省略即保持默认关闭喵。
 	applyVirtualModelCandidateHedgeInput(candidate, candidateInput)
+	// 全局虚拟模型才允许写入候选级跨权限、脱敏与导入开关，个人模型保持既有行为喵。
+	if applyGlobalSettings {
+		if globalInputError := applyVirtualModelCandidateGlobalInput(candidate, candidateInput); globalInputError != nil {
+			return globalInputError
+		}
+	}
 	// 喵~防御：在创建主候选行前校验来源专属字段，避免校验失败时留下孤立候选喵。
 	if err := validateVirtualModelCandidateSourceInput(candidate.SourceType, candidateInput, true); err != nil {
 		return err
@@ -671,7 +766,7 @@ func createVirtualModelCandidateWithConfig(tx *gorm.DB, virtualModelID int, stab
 }
 
 // updateVirtualModelCandidateWithConfig 更新保留候选并保留不受本次修改影响的关联资源喵。
-func updateVirtualModelCandidateWithConfig(tx *gorm.DB, candidate *model.VirtualModelCandidate, stableOrder int, candidateInput virtualModelCandidateInput) error {
+func updateVirtualModelCandidateWithConfig(tx *gorm.DB, candidate *model.VirtualModelCandidate, stableOrder int, candidateInput virtualModelCandidateInput, applyGlobalSettings bool) error {
 	// 喵~防御：候选必须存在且归属有效模型，避免跨模型或零值更新喵。
 	if tx == nil || candidate == nil || candidate.ID <= 0 || candidate.VirtualModelID <= 0 || stableOrder < 0 {
 		return errors.New("虚拟模型候选无效")
@@ -687,12 +782,23 @@ func updateVirtualModelCandidateWithConfig(tx *gorm.DB, candidate *model.Virtual
 	// 喵~防御：候选链保存不管理自动避险，请求省略避险字段时必须保持既有配置，
 	// 否则调用链编辑器每次保存都会把失败规则抽屉里配好的避险阈值静默清零喵。
 	applyVirtualModelCandidateHedgeInput(candidate, candidateInput)
+	// 全局虚拟模型才允许更新候选级跨权限、脱敏与导入开关，个人模型保持既有值喵。
+	if applyGlobalSettings {
+		if globalInputError := applyVirtualModelCandidateGlobalInput(candidate, candidateInput); globalInputError != nil {
+			return globalInputError
+		}
+	}
 	candidate.Version++
 	candidate.UpdatedTime = common.GetTimestamp()
 	if err := model.ValidateVirtualModelCandidate(candidate); err != nil {
 		return err
 	}
-	if err := tx.Model(&model.VirtualModelCandidate{}).Where("id = ? AND virtual_model_id = ?", candidate.ID, candidate.VirtualModelID).Select("stable_order", "enabled", "max_retries", "timeout_seconds", "hedge_threshold", "hedge_freeze_seconds", "version", "updated_time").Updates(candidate).Error; err != nil {
+	// 更新列按作用域决定：个人模型绝不触碰全局专属列，避免旧客户端把候选级设置清零喵。
+	selectedColumns := []string{"stable_order", "enabled", "max_retries", "timeout_seconds", "hedge_threshold", "hedge_freeze_seconds", "version", "updated_time"}
+	if applyGlobalSettings {
+		selectedColumns = append(selectedColumns, "allow_cross_group_call", "mask_fields", "importable")
+	}
+	if err := tx.Model(&model.VirtualModelCandidate{}).Where("id = ? AND virtual_model_id = ?", candidate.ID, candidate.VirtualModelID).Select(selectedColumns).Updates(candidate).Error; err != nil {
 		return err
 	}
 	return saveVirtualModelCandidateSourceConfig(tx, candidate, candidateInput, false)
@@ -947,7 +1053,7 @@ func ReplaceVirtualModelCandidateFailureRules(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "code": "virtual_model_invalid_request", "message": "虚拟模型失败规则请求无效"})
 		return
 	}
-	virtualModel, foundModel := loadOwnedVirtualModel(c, modelID)
+	virtualModel, foundModel := loadScopedVirtualModel(c, modelID)
 	if !foundModel {
 		return
 	}
@@ -968,7 +1074,7 @@ func ReplaceVirtualModelCandidateFailureRules(c *gin.Context) {
 			return validateError
 		}
 		// 喵~防御：确认候选存在后才推进父模型版本，避免无效候选请求无谓制造版本冲突喵。
-		updateResult := transactionDatabase.Model(&model.VirtualModel{}).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, c.GetInt("id"), input.Version).Updates(map[string]any{"version": input.Version + 1, "updated_time": common.GetTimestamp()})
+		updateResult := transactionDatabase.Model(&model.VirtualModel{}).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, resolveVirtualModelScope(c).ownerUserID, input.Version).Updates(map[string]any{"version": input.Version + 1, "updated_time": common.GetTimestamp()})
 		if updateResult.Error != nil {
 			return updateResult.Error
 		}
@@ -992,7 +1098,7 @@ func ReplaceVirtualModelCandidateFailureRules(c *gin.Context) {
 				return createError
 			}
 		}
-		return transactionDatabase.Create(&model.VirtualModelAuditLog{VirtualModelID: modelID, OwnerUserID: c.GetInt("id"), OperatorID: c.GetInt("id"), Action: "failure_rule_replace", SummaryDigest: fmt.Sprintf("candidate:%d;rules:%d", candidateID, len(input.Rules)), CreatedTime: common.GetTimestamp()}).Error
+		return transactionDatabase.Create(&model.VirtualModelAuditLog{VirtualModelID: modelID, OwnerUserID: resolveVirtualModelScope(c).ownerUserID, OperatorID: resolveVirtualModelScope(c).operatorID, Action: "failure_rule_replace", SummaryDigest: fmt.Sprintf("candidate:%d;rules:%d", candidateID, len(input.Rules)), CreatedTime: common.GetTimestamp()}).Error
 	})
 	if transactionError != nil {
 		if transactionError.Error() == "virtual_model_version_conflict" {
@@ -1030,7 +1136,7 @@ func ReplaceVirtualModelGlobalFailureRules(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "code": "virtual_model_invalid_request", "message": "虚拟模型失败规则请求无效"})
 		return
 	}
-	virtualModel, foundModel := loadOwnedVirtualModel(c, modelID)
+	virtualModel, foundModel := loadScopedVirtualModel(c, modelID)
 	if !foundModel {
 		return
 	}
@@ -1040,7 +1146,7 @@ func ReplaceVirtualModelGlobalFailureRules(c *gin.Context) {
 	}
 	transactionError := model.DB.Transaction(func(transactionDatabase *gorm.DB) error {
 		// 喵~防御：先条件推进父模型版本，避免过期请求覆盖较新的全局兜底配置喵。
-		updateResult := transactionDatabase.Model(&model.VirtualModel{}).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, c.GetInt("id"), input.Version).Updates(map[string]any{"version": input.Version + 1, "updated_time": common.GetTimestamp()})
+		updateResult := transactionDatabase.Model(&model.VirtualModel{}).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, resolveVirtualModelScope(c).ownerUserID, input.Version).Updates(map[string]any{"version": input.Version + 1, "updated_time": common.GetTimestamp()})
 		if updateResult.Error != nil {
 			return updateResult.Error
 		}
@@ -1060,7 +1166,7 @@ func ReplaceVirtualModelGlobalFailureRules(c *gin.Context) {
 				return createError
 			}
 		}
-		return transactionDatabase.Create(&model.VirtualModelAuditLog{VirtualModelID: modelID, OwnerUserID: c.GetInt("id"), OperatorID: c.GetInt("id"), Action: "global_failure_rule_replace", SummaryDigest: fmt.Sprintf("model:%d;rules:%d", modelID, len(input.Rules)), CreatedTime: common.GetTimestamp()}).Error
+		return transactionDatabase.Create(&model.VirtualModelAuditLog{VirtualModelID: modelID, OwnerUserID: resolveVirtualModelScope(c).ownerUserID, OperatorID: resolveVirtualModelScope(c).operatorID, Action: "global_failure_rule_replace", SummaryDigest: fmt.Sprintf("model:%d;rules:%d", modelID, len(input.Rules)), CreatedTime: common.GetTimestamp()}).Error
 	})
 	if transactionError != nil {
 		if transactionError.Error() == "virtual_model_version_conflict" {
@@ -1087,7 +1193,7 @@ func ReplaceVirtualModelBindings(c *gin.Context) {
 	if !ok {
 		return
 	}
-	virtualModel, ok := loadOwnedVirtualModel(c, modelID)
+	virtualModel, ok := loadScopedVirtualModel(c, modelID)
 	if !ok {
 		return
 	}
@@ -1161,7 +1267,7 @@ func FreezeVirtualModelCandidate(c *gin.Context) {
 	if !ok {
 		return
 	}
-	virtualModel, ok := loadOwnedVirtualModel(c, modelID)
+	virtualModel, ok := loadScopedVirtualModel(c, modelID)
 	if !ok {
 		return
 	}
@@ -1204,7 +1310,7 @@ func FreezeVirtualModelCandidate(c *gin.Context) {
 		if err := tx.Where("id = ? AND virtual_model_id = ?", candidateID, modelID).First(&candidate).Error; err != nil {
 			return gorm.ErrRecordNotFound
 		}
-		updateResult := tx.Model(&model.VirtualModel{}).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, c.GetInt("id"), input.Version).Updates(map[string]any{"version": input.Version + 1, "updated_time": currentTimestamp})
+		updateResult := tx.Model(&model.VirtualModel{}).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, resolveVirtualModelScope(c).ownerUserID, input.Version).Updates(map[string]any{"version": input.Version + 1, "updated_time": currentTimestamp})
 		if updateResult.Error != nil {
 			return updateResult.Error
 		}
@@ -1227,7 +1333,7 @@ func FreezeVirtualModelCandidate(c *gin.Context) {
 		} else if err := tx.Save(freeze).Error; err != nil {
 			return err
 		}
-		return tx.Create(&model.VirtualModelAuditLog{VirtualModelID: modelID, OwnerUserID: c.GetInt("id"), OperatorID: c.GetInt("id"), Action: "manual_freeze", SummaryDigest: fmt.Sprintf("candidate:%d", candidateID), CreatedTime: currentTimestamp}).Error
+		return tx.Create(&model.VirtualModelAuditLog{VirtualModelID: modelID, OwnerUserID: resolveVirtualModelScope(c).ownerUserID, OperatorID: resolveVirtualModelScope(c).operatorID, Action: "manual_freeze", SummaryDigest: fmt.Sprintf("candidate:%d", candidateID), CreatedTime: currentTimestamp}).Error
 	}); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			virtualModelNotFound(c)
@@ -1249,7 +1355,7 @@ func UnfreezeVirtualModelCandidate(c *gin.Context) {
 	if !ok {
 		return
 	}
-	virtualModel, ok := loadOwnedVirtualModel(c, modelID)
+	virtualModel, ok := loadScopedVirtualModel(c, modelID)
 	if !ok {
 		return
 	}
@@ -1279,7 +1385,7 @@ func UnfreezeVirtualModelCandidate(c *gin.Context) {
 		if err := tx.Where("id = ? AND virtual_model_id = ?", candidateID, modelID).First(&candidate).Error; err != nil {
 			return gorm.ErrRecordNotFound
 		}
-		updateResult := tx.Model(&model.VirtualModel{}).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, c.GetInt("id"), input.Version).Updates(map[string]any{"version": input.Version + 1, "updated_time": currentTimestamp})
+		updateResult := tx.Model(&model.VirtualModel{}).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, resolveVirtualModelScope(c).ownerUserID, input.Version).Updates(map[string]any{"version": input.Version + 1, "updated_time": currentTimestamp})
 		if updateResult.Error != nil {
 			return updateResult.Error
 		}
@@ -1290,7 +1396,7 @@ func UnfreezeVirtualModelCandidate(c *gin.Context) {
 			return err
 		}
 		// 喵~防御：不存在冻结时仍视为幂等成功，使重复解冻不会泄漏状态或阻塞恢复流程喵。
-		return tx.Create(&model.VirtualModelAuditLog{VirtualModelID: modelID, OwnerUserID: c.GetInt("id"), OperatorID: c.GetInt("id"), Action: "manual_unfreeze", SummaryDigest: fmt.Sprintf("candidate:%d", candidateID), CreatedTime: currentTimestamp}).Error
+		return tx.Create(&model.VirtualModelAuditLog{VirtualModelID: modelID, OwnerUserID: resolveVirtualModelScope(c).ownerUserID, OperatorID: resolveVirtualModelScope(c).operatorID, Action: "manual_unfreeze", SummaryDigest: fmt.Sprintf("candidate:%d", candidateID), CreatedTime: currentTimestamp}).Error
 	}); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			virtualModelNotFound(c)
@@ -1312,11 +1418,11 @@ func GetVirtualModelAuditLog(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if _, ok := loadOwnedVirtualModel(c, modelID); !ok {
+	if _, ok := loadScopedVirtualModel(c, modelID); !ok {
 		return
 	}
 	var auditLogs []model.VirtualModelAuditLog
-	if err := model.DB.Where("virtual_model_id = ? AND owner_user_id = ?", modelID, c.GetInt("id")).Order("created_time desc").Limit(100).Find(&auditLogs).Error; err != nil {
+	if err := model.DB.Where("virtual_model_id = ? AND owner_user_id = ?", modelID, resolveVirtualModelScope(c).ownerUserID).Order("created_time desc").Limit(100).Find(&auditLogs).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -1328,7 +1434,7 @@ func GetVirtualModelStatus(c *gin.Context) {
 	if !ok {
 		return
 	}
-	virtualModel, ok := loadOwnedVirtualModel(c, modelID)
+	virtualModel, ok := loadScopedVirtualModel(c, modelID)
 	if !ok {
 		return
 	}
@@ -1357,7 +1463,7 @@ func GetVirtualModelCandidateStatus(c *gin.Context) {
 	if !ok {
 		return
 	}
-	virtualModel, ok := loadOwnedVirtualModel(c, modelID)
+	virtualModel, ok := loadScopedVirtualModel(c, modelID)
 	if !ok {
 		return
 	}
