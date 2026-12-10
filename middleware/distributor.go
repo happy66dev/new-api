@@ -636,6 +636,10 @@ func handleVirtualModelRequest(c *gin.Context, modelRequest *ModelRequest) bool 
 			abortWithOpenAiMessage(c, http.StatusNotFound, "virtual model not found", types.ErrorCode("virtual_model_not_found"))
 			return false
 		}
+	} else if !model.UserVirtualModelFunctionEnabled() {
+		// 用户虚拟模型开关关闭时，个人虚拟模型一律按资源不存在处理，避免泄露是否存在喵。
+		abortWithOpenAiMessage(c, http.StatusNotFound, "virtual model not found", types.ErrorCode("virtual_model_not_found"))
+		return false
 	} else if tokenID > 0 {
 		// API Key 请求按 token 绑定授权用户自己的虚拟模型喵。
 		virtualModel, queryError = model.GetEnabledVirtualModelByOwnerTokenName(callerUserID, tokenID, normalizedName)

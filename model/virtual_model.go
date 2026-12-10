@@ -620,6 +620,25 @@ func VirtualModelFunctionEnabled() bool {
 	return common.OptionMap["VirtualModelEnabled"] == "true"
 }
 
+// UserVirtualModelEnabledOptionKey 是「用户（个人）虚拟模型」的系统设置键喵。
+const UserVirtualModelEnabledOptionKey = "UserVirtualModelEnabled"
+
+// UserVirtualModelFunctionEnabled 读取用户（个人）虚拟模型功能开关，默认开启喵。
+// 关闭后个人虚拟模型的创建、编辑、分享、导入与调用全部不可用；系统级全局虚拟模型不受影响喵。
+func UserVirtualModelFunctionEnabled() bool {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	// 喵~防御：选项尚未初始化时按开启处理，保证升级后既有个人虚拟模型不回归喵。
+	if common.OptionMap == nil {
+		return true
+	}
+	value, exists := common.OptionMap[UserVirtualModelEnabledOptionKey]
+	if !exists {
+		return true
+	}
+	return value == "true"
+}
+
 // VirtualModelRetryMinIntervalSecondsOptionKey 是「虚拟模型失败重试最低间隔」的系统设置键，单位：秒喵。
 const VirtualModelRetryMinIntervalSecondsOptionKey = "VirtualModelRetryMinIntervalSeconds"
 

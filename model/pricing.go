@@ -93,6 +93,8 @@ type Pricing struct {
 	VirtualPriceRange *VirtualModelPriceRange `json:"virtual_price_range,omitempty"`
 	// VirtualFixedPrices 是独立定价时管理员填写的原始金额，未乘分组倍率喵。
 	VirtualFixedPrices *VirtualModelFixedPrices `json:"virtual_fixed_prices,omitempty"`
+	// VirtualFixedPricesBilled 是独立定价的实扣价，金额已乘调用者的分组倍率；调用者分组未配置倍率时为空喵。
+	VirtualFixedPricesBilled *VirtualModelFixedPrices `json:"virtual_fixed_prices_billed,omitempty"`
 	// VirtualImportable 标记普通用户能否把该模型导入到自己名下喵。
 	VirtualImportable bool `json:"virtual_importable,omitempty"`
 	// VirtualStatsLevel 是统计级别：virtual 按虚拟模型本身，candidate 按命中候选喵。

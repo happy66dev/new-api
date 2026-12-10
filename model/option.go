@@ -190,6 +190,8 @@ func InitOptionMap() {
 	common.OptionMap["MaxTokenAutoGroups"] = strconv.Itoa(setting.GetMaxTokenAutoGroups())
 	// 虚拟模型执行总开关默认开启，自用部署无需额外配置即可调用虚拟模型喵。
 	common.OptionMap["VirtualModelEnabled"] = "true"
+	// 用户（个人）虚拟模型功能默认开启，升级后既有个人虚拟模型不回归；全局虚拟模型不受该开关影响喵。
+	common.OptionMap[UserVirtualModelEnabledOptionKey] = "true"
 	// 虚拟模型失败重试最低间隔默认 1 秒，与历史指数退避起点一致，升级后不会突变喵。
 	common.OptionMap[VirtualModelRetryMinIntervalSecondsOptionKey] = strconv.Itoa(DefaultVirtualModelRetryMinIntervalSeconds)
 	// 虚拟模型单请求上游尝试预算：默认值与引入预算时的硬编码常量一致，升级后行为不变喵。

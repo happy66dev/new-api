@@ -150,6 +150,39 @@ func TestActivateNextVirtualModelCandidateHonorsCandidateCrossGroupSwitch(t *tes
 	require.Equal(t, "gpt-cross", onCtx.GetString("original_model"))
 }
 
+// TestUserVirtualModelSwitchDisablesPersonalModels 验证用户虚拟模型开关关闭时个人模型不可调用而全局模型仍可用喵。
+func TestUserVirtualModelSwitchDisablesPersonalModels(t *testing.T) {
+	testDB := setupGlobalVirtualModelMiddlewareTest(t)
+	// 个人虚拟模型：开关关闭后必须按资源不存在处理喵。
+	personalModel := &model.VirtualModel{OwnerUserID: 7, NormalizedName: "personal-plan", DisplayName: "personal-plan", Enabled: true}
+	require.NoError(t, testDB.Create(personalModel).Error)
+	personalCandidate := &model.VirtualModelCandidate{VirtualModelID: personalModel.ID, StableOrder: 0, SourceType: model.VirtualModelSourceInternal, Enabled: true}
+	require.NoError(t, testDB.Create(personalCandidate).Error)
+	require.NoError(t, testDB.Create(&model.VirtualModelInternalCandidate{CandidateID: personalCandidate.ID, GroupName: "default", RealModelName: "gpt-personal"}).Error)
+	// 全局虚拟模型：不受该开关影响喵。
+	createGlobalTestVirtualModel(t, testDB, "global-plan", `["default"]`, "default", "gpt-global", false)
+
+	// 关闭用户虚拟模型开关并在用例结束后还原喵。
+	// 喵~防御：原本没有该选项时必须删除而不是写回空串，否则后续用例会因空值被判为关闭喵。
+	originalOption, hadOriginalOption := common.OptionMap[model.UserVirtualModelEnabledOptionKey]
+	common.OptionMap[model.UserVirtualModelEnabledOptionKey] = "false"
+	t.Cleanup(func() {
+		if hadOriginalOption {
+			common.OptionMap[model.UserVirtualModelEnabledOptionKey] = originalOption
+			return
+		}
+		delete(common.OptionMap, model.UserVirtualModelEnabledOptionKey)
+	})
+
+	personalCtx, personalRecorder := newGlobalVirtualModelRequestContext("virtual/personal-plan", 7, map[string]string{"default": "默认分组"})
+	require.False(t, handleVirtualModelRequest(personalCtx, &ModelRequest{Model: "virtual/personal-plan"}))
+	require.Equal(t, http.StatusNotFound, personalRecorder.Code)
+
+	globalCtx, _ := newGlobalVirtualModelRequestContext("virtual/global-plan", 7, map[string]string{"default": "默认分组"})
+	require.True(t, handleVirtualModelRequest(globalCtx, &ModelRequest{Model: "virtual/global-plan"}))
+	require.Equal(t, "gpt-global", globalCtx.GetString("original_model"))
+}
+
 // TestHandleVirtualModelRequestSetsFixedPricingContext 验证独立定价快照只对开启独立定价的全局模型写入喵。
 func TestHandleVirtualModelRequestSetsFixedPricingContext(t *testing.T) {
 	testDB := setupGlobalVirtualModelMiddlewareTest(t)

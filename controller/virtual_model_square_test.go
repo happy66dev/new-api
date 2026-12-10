@@ -120,6 +120,10 @@ func TestAppendGlobalVirtualModelPricingFixedMode(t *testing.T) {
 	require.InDelta(t, 0.04, pricing[0].ModelPrice, 0.000001)
 	require.NotNil(t, pricing[0].VirtualFixedPrices)
 	require.InDelta(t, 2.5, pricing[0].VirtualFixedPrices.InputPrice, 0.000001)
+	// 实扣价已乘调用者分组倍率（default 分组倍率为 1），与候选价格范围同为实扣口径喵。
+	require.NotNil(t, pricing[0].VirtualFixedPricesBilled)
+	require.InDelta(t, 2.5, pricing[0].VirtualFixedPricesBilled.InputPrice, 0.000001)
+	require.InDelta(t, 0.04, pricing[0].VirtualFixedPricesBilled.PerCallPrice, 0.000001)
 	require.Equal(t, virtualModel.ID, pricing[0].VirtualModelID)
 	require.True(t, pricing[0].VirtualImportable)
 }
@@ -343,4 +347,26 @@ func TestImportGlobalVirtualModelFromSquareSkipsInaccessibleCandidates(t *testin
 	// 没有任何可导入候选时必须拒绝导入喵。
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
 	require.Contains(t, recorder.Body.String(), globalVirtualModelImportSkipGroupNotAccessible)
+}
+
+// TestApplyGlobalVirtualModelCandidateInputRejectsUpstreamReference 验证全局虚拟模型的候选不允许引用用户上游模型喵。
+func TestApplyGlobalVirtualModelCandidateInputRejectsUpstreamReference(t *testing.T) {
+	upstreamModelID := int64(5)
+	candidate := &model.VirtualModelCandidate{}
+	// 引用任何用户上游模型都必须被拒绝，避免越权调用他人上游喵。
+	applyError := applyVirtualModelCandidateGlobalInput(candidate, virtualModelCandidateInput{SourceType: model.VirtualModelSourceCustom, UpstreamModelID: &upstreamModelID})
+	require.Error(t, applyError)
+}
+
+// TestApplyGlobalVirtualModelCandidateInputValidatesGroup 验证全局候选的分组必须是站点真实分组喵。
+func TestApplyGlobalVirtualModelCandidateInputValidatesGroup(t *testing.T) {
+	candidate := &model.VirtualModelCandidate{}
+	// 不存在的分组必须被拒绝喵。
+	require.Error(t, applyVirtualModelCandidateGlobalInput(candidate, virtualModelCandidateInput{SourceType: model.VirtualModelSourceInternal, GroupName: "not-a-real-group"}))
+	// 自动分组必须被拒绝喵。
+	require.Error(t, applyVirtualModelCandidateGlobalInput(candidate, virtualModelCandidateInput{SourceType: model.VirtualModelSourceInternal, GroupName: "auto"}))
+	// 空分组必须被拒绝喵。
+	require.Error(t, applyVirtualModelCandidateGlobalInput(candidate, virtualModelCandidateInput{SourceType: model.VirtualModelSourceInternal, GroupName: "  "}))
+	// 真实分组放行喵。
+	require.NoError(t, applyVirtualModelCandidateGlobalInput(candidate, virtualModelCandidateInput{SourceType: model.VirtualModelSourceInternal, GroupName: "default"}))
 }

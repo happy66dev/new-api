@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	virtualmodelservice "github.com/QuantumNous/new-api/service/virtualmodel"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -720,6 +721,20 @@ func applyVirtualModelCandidateGlobalInput(candidate *model.VirtualModelCandidat
 	// 喵~防御：候选为空时直接返回错误，避免空指针写入喵。
 	if candidate == nil {
 		return errors.New("虚拟模型候选无效")
+	}
+	// 喵~防御：全局虚拟模型的候选一律直填凭据，不允许引用任何用户的上游模型，避免越权调用他人上游喵。
+	if candidateInput.UpstreamModelID != nil {
+		return errors.New("全局虚拟模型的候选不支持引用用户上游模型")
+	}
+	// 喵~防御：全局候选的分组必须是站点真实存在的分组，避免写入永远无法调用的候选喵。
+	if candidateInput.SourceType == model.VirtualModelSourceInternal {
+		candidateGroupName := strings.TrimSpace(candidateInput.GroupName)
+		if candidateGroupName == "" || candidateGroupName == "auto" {
+			return errors.New("全局虚拟模型的候选必须配置真实分组")
+		}
+		if _, groupExists := ratio_setting.GetGroupRatioCopy()[candidateGroupName]; !groupExists {
+			return errors.New("全局虚拟模型的候选分组不存在")
+		}
 	}
 	candidate.AllowCrossGroupCall = candidateInput.AllowCrossGroupCall
 	encodedMaskFields, encodeError := model.EncodeVirtualModelMaskFields(candidateInput.MaskFields)

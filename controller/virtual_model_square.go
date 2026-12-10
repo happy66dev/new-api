@@ -131,6 +131,8 @@ type globalVirtualModelSquareDetail struct {
 	PricingMode string `json:"pricing_mode"`
 	// FixedPrices 是独立定价的原始金额，未乘分组倍率喵。
 	FixedPrices *model.VirtualModelFixedPrices `json:"fixed_prices,omitempty"`
+	// FixedPricesBilled 是独立定价的实扣价，金额已乘调用者的分组倍率；调用者分组倍率不可用时为空喵。
+	FixedPricesBilled *model.VirtualModelFixedPrices `json:"fixed_prices_billed,omitempty"`
 	// Importable 标记该模型是否允许被导入喵。
 	Importable bool `json:"importable"`
 	// StatsLevel 是统计级别喵。
@@ -166,6 +168,28 @@ func loadGlobalVirtualModelForSquare(c *gin.Context, virtualModelID int) (*model
 		}
 	}
 	return nil, false
+}
+
+// buildBilledVirtualModelFixedPrices 计算独立定价的实扣价（金额已乘调用者分组倍率）喵。
+// 输入：模型实体与调用者用户分组；输出：实扣价快照，调用者分组倍率不可用时返回 nil喵。
+// 口径与执行链独立定价取价一致：倍率取调用者自己的用户分组倍率，而不是候选分组倍率喵。
+func buildBilledVirtualModelFixedPrices(virtualModel *model.VirtualModel, callerUserGroup string) *model.VirtualModelFixedPrices {
+	// 喵~防御：模型为空或未开启独立定价时不返回实扣价，前端回退展示原始金额喵。
+	if virtualModel == nil || virtualModel.PricingMode != model.VirtualModelPricingFixed {
+		return nil
+	}
+	callerGroupRatio := ratio_setting.GetGroupRatio(callerUserGroup)
+	// 喵~防御：分组倍率为非正数（未配置或异常）时不返回实扣价，避免前端展示错误价格喵。
+	if callerGroupRatio <= 0 {
+		return nil
+	}
+	return &model.VirtualModelFixedPrices{
+		InputPrice:      virtualModel.InputPrice * callerGroupRatio,
+		OutputPrice:     virtualModel.OutputPrice * callerGroupRatio,
+		CacheReadPrice:  virtualModel.CacheReadPrice * callerGroupRatio,
+		CacheWritePrice: virtualModel.CacheWritePrice * callerGroupRatio,
+		PerCallPrice:    virtualModel.PerCallPrice * callerGroupRatio,
+	}
 }
 
 // resolveGlobalVirtualModelCandidatePricing 计算单个内部候选的实扣口径价格喵。
@@ -225,6 +249,8 @@ func buildGlobalVirtualModelSquarePricing(virtualModel *model.VirtualModel, snap
 			CacheWritePrice: virtualModel.CacheWritePrice,
 			PerCallPrice:    virtualModel.PerCallPrice,
 		}
+		// 实扣价单独下发，金额已乘调用者分组倍率，与候选价格范围同为实扣口径喵。
+		pricing.VirtualFixedPricesBilled = buildBilledVirtualModelFixedPrices(virtualModel, callerUserGroup)
 		if virtualModel.PerCallPrice > 0 {
 			// 按次计费：单价直接下发喵。
 			pricing.QuotaType = 1
@@ -370,7 +396,7 @@ func GetGlobalVirtualModelSquareDetail(c *gin.Context) {
 	if squareGroups, squareGroupsError := model.ParseVirtualModelSquareGroups(virtualModel.SquareGroups); squareGroupsError == nil {
 		detail.SquareGroups = squareGroups
 	}
-	// 独立定价时下发原始金额，前端按调用者分组倍率换算展示喵。
+	// 独立定价时下发原始金额与实扣价，前端优先展示实扣价喵。
 	if virtualModel.PricingMode == model.VirtualModelPricingFixed {
 		detail.FixedPrices = &model.VirtualModelFixedPrices{
 			InputPrice:      virtualModel.InputPrice,
@@ -379,6 +405,7 @@ func GetGlobalVirtualModelSquareDetail(c *gin.Context) {
 			CacheWritePrice: virtualModel.CacheWritePrice,
 			PerCallPrice:    virtualModel.PerCallPrice,
 		}
+		detail.FixedPricesBilled = buildBilledVirtualModelFixedPrices(virtualModel, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
 	}
 	candidates, buildError := buildGlobalVirtualModelSquareCandidates(c, virtualModel, isAdminViewer)
 	if buildError != nil {
