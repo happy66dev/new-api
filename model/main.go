@@ -550,7 +550,8 @@ func migrateQuotaDataModelNameLength() error {
 		return nil
 	}
 	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-		return DB.Exec("ALTER TABLE quota_data MODIFY COLUMN model_name varchar(128) NOT NULL DEFAULT ''").Error
+		// 喵~防御：不加 NOT NULL，历史行可能存在空值，严格模式下加非空约束会让迁移直接失败喵。
+		return DB.Exec("ALTER TABLE quota_data MODIFY COLUMN model_name varchar(128) DEFAULT ''").Error
 	}
 	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 		return DB.Exec("ALTER TABLE quota_data ALTER COLUMN model_name TYPE varchar(128)").Error
