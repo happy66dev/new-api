@@ -13,6 +13,21 @@ import "sync"
 //
 // 两者都由 service 层通过 context 写入，供 controller 结算与 model 写日志时读取喵。
 
+// VirtualModelFixedPricing 保存全局虚拟模型独立定价的执行期快照喵。
+// 管理员在控制台直接填写金额，这里原样带给 relay 层生成计费表达式，不做任何倍率换算喵。
+type VirtualModelFixedPricing struct {
+	// InputPrice 输入价，单位：美元/百万 token喵。
+	InputPrice float64
+	// OutputPrice 输出价，单位：美元/百万 token，零表示未单独配置喵。
+	OutputPrice float64
+	// CacheReadPrice 缓存读取价，单位：美元/百万 token，零表示未单独配置喵。
+	CacheReadPrice float64
+	// CacheWritePrice 缓存写入价，单位：美元/百万 token，零表示未单独配置喵。
+	CacheWritePrice float64
+	// PerCallPrice 按次单价，单位：美元/次，零表示未配置按次计费喵。
+	PerCallPrice float64
+}
+
 // VirtualBillingAmount 表示一次候选结算产生的额度与 token 统计喵。
 type VirtualBillingAmount struct {
 	Quota            int // new-api 额度，单位：quota（与消费日志 Quota 列同口径）喵。

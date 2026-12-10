@@ -2,9 +2,12 @@ package helper
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
@@ -73,6 +76,11 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 }
 
 func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (hosttypes.PriceData, error) {
+	// 全局虚拟模型开启独立定价时忽略候选真实模型价格，直接用管理员填写的金额计价喵。
+	// 独立定价的最终价必须乘调用者自己的分组倍率，因此在候选分组覆盖之前就要判定喵。
+	if fixedPricing, found := common.GetContextKeyType[*relaycommon.VirtualModelFixedPricing](c, constant.ContextKeyVirtualModelFixedPricing); found && fixedPricing != nil {
+		return modelPriceHelperVirtualFixed(c, info, promptTokens, meta, fixedPricing)
+	}
 	// 上游引入「计费模型名」解析：带 @修饰符 的请求（如 model@thinking:on）回落到有价的基础模型，
 	// 命中思考后缀豁免名单（黑名单里的 re: 规则）时保持原名，按字面价计费喵。
 	if matched := resolveBillingModelName(info.GetOriginModelName()); matched != "" && matched != info.OriginModelName {
@@ -195,7 +203,6 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hosttypes.PriceData, error) {
 	// 同 ModelPriceHelper：先定分组再取价，否则分组定制价会按错误的分组解析喵。
 	groupRatioInfo := HandleGroupRatio(c, info)
-
 
 	// 合并分组定制价与全局价：任务 / MJ 这类按次场景同样支持某个分组单独定价喵。
 	pricing := ratio_setting.ResolveModelPricing(info.UsingGroup, info.OriginModelName)
@@ -329,6 +336,7 @@ func resolveBillingModelName(origin string) string {
 	return base
 }
 
+// modelPriceHelperTiered 按分组与模型解析阶梯计费表达式后完成预扣估算喵。
 func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
 	// 计费模型名（上游口径）：没有别名归一时就等于 OriginModelName，供错误文案与阶梯快照记录用喵。
 	billingModelName := info.GetBillingModelName()
@@ -337,6 +345,22 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptT
 	if !ok {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", billingModelName)
 	}
+	priceData, pricingError := runTieredExpressionPricing(c, info, promptTokens, meta, groupRatioInfo, exprStr, billingModelName)
+	// 喵~防御：表达式执行失败必须整体拒绝，避免用零价预扣后放行请求喵。
+	if pricingError != nil {
+		return hosttypes.PriceData{}, pricingError
+	}
+	// 表达式来自分组定制时记下来源分组，供日志审计「这笔为什么按这个表达式算」喵。
+	if _, fromGroup := billing_setting.GetGroupBillingExpr(info.UsingGroup, info.GetBillingModelName()); fromGroup {
+		priceData.PricingGroupOverride = info.UsingGroup
+	}
+	return priceData, nil
+}
+
+// runTieredExpressionPricing 用给定表达式与分组倍率完成预扣估算并写入阶梯结算快照喵。
+// 输入：上下文、relay 信息、预估输入 token、计数元数据、分组倍率、计费表达式与计费模型名；输出：价格数据喵。
+// 边界条件：表达式由管理员配置或独立定价生成，调用方保证系数来自受检数值；分组倍率在预扣与结算各乘一次喵。
+func runTieredExpressionPricing(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta, groupRatioInfo hosttypes.GroupRatioInfo, exprStr string, billingModelName string) (hosttypes.PriceData, error) {
 	if info.RelayFormat == types.RelayFormatOpenAIRealtime && billingexpr.UsesFixedPricing(exprStr) {
 		return hosttypes.PriceData{}, fmt.Errorf("fixed pricing is not supported for Realtime requests")
 	}
@@ -400,13 +424,76 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptT
 		GroupRatioInfo:    groupRatioInfo,
 		QuotaToPreConsume: preConsumedQuota,
 	}
-	// 表达式来自分组定制时记下来源分组，供日志审计「这笔为什么按这个表达式算」喵。
-	if _, fromGroup := billing_setting.GetGroupBillingExpr(info.UsingGroup, info.GetBillingModelName()); fromGroup {
-		priceData.PricingGroupOverride = info.UsingGroup
-	}
-
 	logger.LogDebug(c, "model_price_helper_tiered result: model=%s preConsume=%d quotaBeforeGroup=%.2f groupRatio=%.2f tier=%s", billingModelName, preConsumedQuota, quotaBeforeGroup, groupRatioInfo.GroupRatio, trace.MatchedTier)
 
 	info.PriceData = priceData
 	return priceData, nil
+}
+
+// modelPriceHelperVirtualFixed 用全局虚拟模型的独立定价完成预扣估算喵。
+// 输入：上下文、relay 信息、预估输入 token、计数元数据与独立定价快照；输出：价格数据喵。
+// 边界条件：最终价必须乘调用者自己的分组倍率；候选激活会把 UsingGroup 改写成候选分组，因此这里改用调用者用户分组喵。
+func modelPriceHelperVirtualFixed(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta, fixedPricing *relaycommon.VirtualModelFixedPricing) (hosttypes.PriceData, error) {
+	// 喵~防御：定价快照为空时拒绝计价，避免用零价放行请求喵。
+	if fixedPricing == nil {
+		return hosttypes.PriceData{}, fmt.Errorf("virtual model fixed pricing is unavailable")
+	}
+	// 调用者分组倍率取调用者自己的用户分组，与候选分组无关喵。
+	callerGroupRatio := ratio_setting.GetGroupRatio(info.UserGroup)
+	groupRatioInfo := hosttypes.GroupRatioInfo{GroupRatio: callerGroupRatio, GroupSpecialRatio: -1}
+	exprStr, buildError := buildVirtualModelFixedPricingExpression(fixedPricing)
+	// 喵~防御：表达式生成失败必须拒绝请求，避免带着不可执行的定价放行喵。
+	if buildError != nil {
+		return hosttypes.PriceData{}, buildError
+	}
+	priceData, pricingError := runTieredExpressionPricing(c, info, promptTokens, meta, groupRatioInfo, exprStr, info.GetBillingModelName())
+	// 喵~防御：表达式执行失败必须整体拒绝，避免用零价预扣后放行请求喵。
+	if pricingError != nil {
+		return hosttypes.PriceData{}, pricingError
+	}
+	// 独立定价与候选真实价格无关，审计字段标记来源为虚拟模型独立定价喵。
+	priceData.PricingGroupOverride = "virtual_fixed"
+	return priceData, nil
+}
+
+// buildVirtualModelFixedPricingExpression 把独立定价金额生成一条自包含计费表达式喵。
+// 输入：独立定价快照；输出：带 v1 版本标签的表达式字符串喵。
+// 边界条件：按次单价优先；按量时输入价必填，未配置的缓存价不写入表达式（对应 token 留在基础价里）喵。
+func buildVirtualModelFixedPricingExpression(fixedPricing *relaycommon.VirtualModelFixedPricing) (string, error) {
+	// 喵~防御：快照为空时拒绝生成，避免写出空表达式喵。
+	if fixedPricing == nil {
+		return "", fmt.Errorf("virtual model fixed pricing is unavailable")
+	}
+	// 按次单价优先：填了按次价就只按次计费，与现有计费方式口径一致喵。
+	if fixedPricing.PerCallPrice > 0 {
+		return `v1:tier("virtual_fixed", fixed(` + formatVirtualModelPriceCoefficient(fixedPricing.PerCallPrice) + `))`, nil
+	}
+	// 喵~防御：按量计费必须有输入价，否则请求会算出零价喵。
+	if fixedPricing.InputPrice <= 0 {
+		return "", fmt.Errorf("virtual model fixed pricing requires an input price or a per-call price")
+	}
+	priceTerms := make([]string, 0, 5)
+	priceTerms = append(priceTerms, "p * "+formatVirtualModelPriceCoefficient(fixedPricing.InputPrice))
+	// 输出价未配置时不写入 c 项，输出 token 留在 c 里按零系数处理会算成零价，因此只有配置了才写入喵。
+	if fixedPricing.OutputPrice > 0 {
+		priceTerms = append(priceTerms, "c * "+formatVirtualModelPriceCoefficient(fixedPricing.OutputPrice))
+	}
+	if fixedPricing.CacheReadPrice > 0 {
+		priceTerms = append(priceTerms, "cr * "+formatVirtualModelPriceCoefficient(fixedPricing.CacheReadPrice))
+	}
+	if fixedPricing.CacheWritePrice > 0 {
+		// 缓存写入价同时覆盖 5 分钟与 1 小时两种 TTL，管理员只填一个金额喵。
+		priceTerms = append(priceTerms, "cc * "+formatVirtualModelPriceCoefficient(fixedPricing.CacheWritePrice))
+		priceTerms = append(priceTerms, "cc1h * "+formatVirtualModelPriceCoefficient(fixedPricing.CacheWritePrice))
+	}
+	return `v1:tier("virtual_fixed", ` + strings.Join(priceTerms, " + ") + `)`, nil
+}
+
+// formatVirtualModelPriceCoefficient 把价格格式化为表达式里的数字字面量喵。
+// 边界条件：NaN、无穷与非正数一律回退为 0，避免生成无法编译或算出异常额度的表达式喵。
+func formatVirtualModelPriceCoefficient(price float64) string {
+	if math.IsNaN(price) || math.IsInf(price, 0) || price <= 0 {
+		return "0"
+	}
+	return strconv.FormatFloat(price, 'f', -1, 64)
 }

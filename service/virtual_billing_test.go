@@ -225,3 +225,31 @@ func TestAccumulateVirtualRequestBillingIgnoresNonVirtualAndZero(t *testing.T) {
 	assert.Equal(t, 150, billing.Total().Quota)
 	assert.Equal(t, 6, billing.Total().PromptTokens)
 }
+
+// TestRegisterSkippedCandidateBillingSkipsFixedPricing 验证独立定价下被跳过的候选不登记待结算额度喵。
+func TestRegisterSkippedCandidateBillingSkipsFixedPricing(t *testing.T) {
+	ctx := newVirtualBillingTestContext()
+	// 写入独立定价快照，模拟全局虚拟模型开启独立定价的请求喵。
+	common.SetContextKey(ctx, constant.ContextKeyVirtualModelFixedPricing, &relaycommon.VirtualModelFixedPricing{InputPrice: 2.5})
+	relayInfo := newVirtualBillingTestRelayInfo()
+	RegisterSkippedCandidateBilling(ctx, relayInfo, &dto.Usage{PromptTokens: 1000, CompletionTokens: 500})
+	// 独立定价下不得登记任何待结算额度：一次请求只对最终成功的候选计一次喵。
+	billing := virtualBillingFromContext(ctx)
+	require.NotNil(t, billing)
+	pendingAmount, foundPending := billing.TakePendingCandidate()
+	require.False(t, foundPending)
+	require.True(t, pendingAmount.IsZero())
+}
+
+// TestRegisterSkippedCandidateBillingRegistersWithoutFixedPricing 验证按候选价格时跳过候选仍按原生口径登记喵。
+func TestRegisterSkippedCandidateBillingRegistersWithoutFixedPricing(t *testing.T) {
+	ctx := newVirtualBillingTestContext()
+	relayInfo := newVirtualBillingTestRelayInfo()
+	RegisterSkippedCandidateBilling(ctx, relayInfo, &dto.Usage{PromptTokens: 1000, CompletionTokens: 500})
+	// 没有独立定价上下文时必须保持既有行为：跳过候选的估算额度照常登记喵。
+	billing := virtualBillingFromContext(ctx)
+	require.NotNil(t, billing)
+	pendingAmount, foundPending := billing.TakePendingCandidate()
+	require.True(t, foundPending)
+	require.Greater(t, pendingAmount.Quota, 0)
+}

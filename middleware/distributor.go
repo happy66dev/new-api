@@ -519,6 +519,43 @@ func flushVirtualModelProbeAggregate(c *gin.Context) {
 }
 
 // handleVirtualModelRequest 验证虚拟模型授权、构造请求级快照并激活首个可执行候选喵。
+// allowsAnyVirtualModelSquareGroup 判断调用者能否访问注册地分组中的任意一个喵。
+// 输入：Gin 上下文与注册地分组列表；输出：命中任意一个分组时为 true喵。
+// 边界条件：空列表返回 false，全局虚拟模型没有注册地分组时不允许任何调用喵。
+func allowsAnyVirtualModelSquareGroup(c *gin.Context, squareGroups []string) bool {
+	// 喵~防御：空列表直接判否，避免把"没有注册地"当成"允许所有人"喵。
+	if len(squareGroups) == 0 {
+		return false
+	}
+	groupAccess := service.GetRequestUserGroupAccess(c)
+	for _, groupName := range squareGroups {
+		// 调用者能访问任意一个注册地分组即视为有权调用该全局虚拟模型喵。
+		if groupAccess.Allows(groupName) {
+			return true
+		}
+	}
+	return false
+}
+
+// isGlobalVirtualModelRequest 判断当前请求是否在执行系统级全局虚拟模型喵。
+// 判断依据是执行状态里的模型属主：全局模型的属主固定为系统级 0，个人模型永远是正数用户编号喵。
+func isGlobalVirtualModelRequest(c *gin.Context) bool {
+	executionState, foundState := getVirtualModelExecutionState(c)
+	// 喵~防御：取不到执行状态时按个人模型处理，避免把普通请求误判成全局模型而放宽权限喵。
+	return foundState && executionState != nil && executionState.ownerUserID == model.GlobalVirtualModelOwnerID
+}
+
+// virtualModelStateOwnerUserID 返回当前虚拟模型执行状态的模型属主喵。
+// 冻结与失败计数必须按模型属主归属：全局虚拟模型归系统级属主 0，所有调用者共用同一份计数喵。
+func virtualModelStateOwnerUserID(c *gin.Context) int {
+	executionState, foundState := getVirtualModelExecutionState(c)
+	// 喵~防御：取不到执行状态时回退为调用者编号，避免把计数写到不存在的属主上喵。
+	if !foundState || executionState == nil {
+		return c.GetInt("id")
+	}
+	return executionState.ownerUserID
+}
+
 func handleVirtualModelRequest(c *gin.Context, modelRequest *ModelRequest) bool {
 	// 喵~防御：空 Gin 上下文无法安全写出 API 错误，直接终止以避免空指针喵。
 	if c == nil {
@@ -544,21 +581,38 @@ func handleVirtualModelRequest(c *gin.Context, modelRequest *ModelRequest) bool 
 		abortWithOpenAiMessage(c, http.StatusBadRequest, "invalid virtual model request", types.ErrorCode("virtual_model_invalid_request"))
 		return false
 	}
-	ownerUserID := c.GetInt("id")
+	callerUserID := c.GetInt("id")
 	tokenID := common.GetContextKeyInt(c, constant.ContextKeyTokenId)
-	// API Key 请求按 token 绑定授权；会话态请求（如游乐场 /pg 路径）没有 token_id，按 owner 授权用户自己的虚拟模型喵。
+	// 系统级全局虚拟模型优先：调用名全站唯一，先按名字查系统级模型，查不到再走个人级逻辑喵。
+	globalVirtualModel, globalQueryError := model.GetEnabledGlobalVirtualModelByName(normalizedName)
+	// 喵~防御：全局模型查询失败时按未命中处理，避免数据库故障时把请求错误地落到个人级查询喵。
+	if globalQueryError != nil {
+		globalVirtualModel = nil
+	}
 	var virtualModel *model.VirtualModel
 	var queryError error
-	if tokenID > 0 {
-		virtualModel, queryError = model.GetEnabledVirtualModelByOwnerTokenName(ownerUserID, tokenID, normalizedName)
+	if globalVirtualModel != nil {
+		virtualModel = globalVirtualModel
+		// 全局模型必须至少注册了一个分组且调用者能访问其中之一，否则视为不存在以避免资源枚举喵。
+		squareGroups, squareGroupsError := model.ParseVirtualModelSquareGroups(globalVirtualModel.SquareGroups)
+		if squareGroupsError != nil || len(squareGroups) == 0 || !allowsAnyVirtualModelSquareGroup(c, squareGroups) {
+			abortWithOpenAiMessage(c, http.StatusNotFound, "virtual model not found", types.ErrorCode("virtual_model_not_found"))
+			return false
+		}
+	} else if tokenID > 0 {
+		// API Key 请求按 token 绑定授权用户自己的虚拟模型喵。
+		virtualModel, queryError = model.GetEnabledVirtualModelByOwnerTokenName(callerUserID, tokenID, normalizedName)
 	} else {
-		virtualModel, queryError = model.GetEnabledVirtualModelByOwnerName(ownerUserID, normalizedName)
+		// 会话态请求（如游乐场 /pg 路径）没有 token_id，按 owner 授权用户自己的虚拟模型喵。
+		virtualModel, queryError = model.GetEnabledVirtualModelByOwnerName(callerUserID, normalizedName)
 	}
 	// 喵~防御：未绑定、停用、跨用户和查询失败统一隐藏资源存在性，避免模型枚举喵。
 	if queryError != nil || virtualModel == nil {
 		abortWithOpenAiMessage(c, http.StatusNotFound, "virtual model not found", types.ErrorCode("virtual_model_not_found"))
 		return false
 	}
+	// 计数与冻结一律按模型属主归属：全局虚拟模型归系统级属主 0，所有调用者共用同一份冻结与失败计数喵。
+	ownerUserID := virtualModel.OwnerUserID
 	// 提前写入虚拟模型名上下文，使早期 abort（快照/冻结检查失败）与 custom 候选路径都能被整体失败日志钩子识别喵。
 	// 后续 applyInternalVirtualModelCandidate 会再次写入同值，重复设置无副作用喵。
 	common.SetContextKey(c, constant.ContextKeyVirtualModelName, virtualModel.VirtualModelName())
@@ -646,6 +700,17 @@ func handleVirtualModelRequest(c *gin.Context, modelRequest *ModelRequest) bool 
 	common.SetContextKey(c, constant.ContextKeyVirtualLogType, model.LogTypeVirtualModel)
 	// 候选级与请求级计费累计容器：跳过候选的估算计费与全候选累计额度都写在这里，供日志与结算读取喵。
 	common.SetContextKey(c, constant.ContextKeyVirtualBilling, relaycommon.NewVirtualBilling())
+	// 全局虚拟模型开启独立定价时把管理员填写的金额写进上下文，供 relay 层取价覆盖使用喵。
+	// 个人虚拟模型与按候选价格计费的请求不会写入该键，计费行为完全不变喵。
+	if virtualModel.IsGlobalVirtualModel() && virtualModel.PricingMode == model.VirtualModelPricingFixed {
+		common.SetContextKey(c, constant.ContextKeyVirtualModelFixedPricing, &relaycommon.VirtualModelFixedPricing{
+			InputPrice:      virtualModel.InputPrice,
+			OutputPrice:     virtualModel.OutputPrice,
+			CacheReadPrice:  virtualModel.CacheReadPrice,
+			CacheWritePrice: virtualModel.CacheWritePrice,
+			PerCallPrice:    virtualModel.PerCallPrice,
+		})
+	}
 	// 初始化候选尝试记录切片，供请求生命周期内各候选追加，最终随日志落库喵。
 	candidateAttempts := make([]model.VirtualModelCandidateAttemptRecord, 0, len(executionSnapshot.Candidates))
 	common.SetContextKey(c, constant.ContextKeyVirtualCandidateAttempts, &candidateAttempts)
@@ -1038,6 +1103,7 @@ func activateNextVirtualModelCandidate(c *gin.Context, executionState *virtualMo
 		// 喵~防御：仅对真实存在但已无权访问的分组做跳过；空分组与 auto 等非法配置仍交给
 		// applyInternalVirtualModelCandidate 保守拒绝，避免掩盖候选配置错误喵。
 		if candidateSnapshot.SourceType == model.VirtualModelSourceInternal &&
+			!candidateSnapshot.AllowCrossGroupCall &&
 			strings.TrimSpace(candidateSnapshot.GroupName) != "" && candidateSnapshot.GroupName != "auto" &&
 			!service.GetRequestUserGroupAccess(c).Allows(candidateSnapshot.GroupName) {
 			// 记下被摘除的候选，供候选链全部因无权而耗尽时给出明确的分组权限提示喵。
@@ -1050,8 +1116,13 @@ func activateNextVirtualModelCandidate(c *gin.Context, executionState *virtualMo
 			if !model.UserUpstreamFeatureEnabled() {
 				continue
 			}
+			// 全局虚拟模型只允许直填凭据的自定义候选，引用用户上游条目的候选一律跳过（系统级属主没有用户上游账户）喵。
+			if isGlobalVirtualModelRequest(c) && candidateSnapshot.UpstreamModelID != nil && *candidateSnapshot.UpstreamModelID > 0 {
+				continue
+			}
 			// custom 模式下"自定上游分组"未授权时，自定义候选同样从调用链上摘除，并记入无权跳过集合喵。
-			if !service.GetRequestUserGroupAccess(c).AllowsBuiltinGroup(constant.GroupUserUpstream) {
+			// 候选级跨权限开关开启时跳过这道检查：全局模型的自定义候选用的是管理员凭据，与调用者自己的上游权限无关喵。
+			if !candidateSnapshot.AllowCrossGroupCall && !service.GetRequestUserGroupAccess(c).AllowsBuiltinGroup(constant.GroupUserUpstream) {
 				executionState.groupAccessSkippedCandidateIDs[candidateSnapshot.CandidateID] = true
 				continue
 			}
@@ -1917,10 +1988,11 @@ func executeCustomVirtualModelCandidate(c *gin.Context, candidate *model.Virtual
 			}
 			if expectedUpdatedTime > 0 {
 				// 喵~防御：冻结清理失败不影响已提交成功响应，仅保留后续请求可能继续跳过该候选的保守状态喵。
-				_ = model.ClearVirtualModelCustomFreezeState(c.GetInt("id"), identityDigest, expectedUpdatedTime, common.GetTimestamp())
+				// 清理按模型属主归属：全局虚拟模型归系统级属主 0，所有调用者共用同一份冻结状态喵。
+				_ = model.ClearVirtualModelCustomFreezeState(virtualModelStateOwnerUserID(c), identityDigest, expectedUpdatedTime, common.GetTimestamp())
 			}
 			// 成功即打断规则级连续失败序列：清除该自定义候选在所有失败规则下的计数喵。
-			if clearError := virtualmodelservice.ClearCandidateRuleConsecutiveFailures(c.GetInt("id"), *candidate); clearError != nil {
+			if clearError := virtualmodelservice.ClearCandidateRuleConsecutiveFailures(virtualModelStateOwnerUserID(c), *candidate); clearError != nil {
 				common.SysError("failed to clear virtual model rule failure counters: " + clearError.Error())
 			}
 			c.Abort()
@@ -1953,7 +2025,8 @@ func executeCustomVirtualModelCandidate(c *gin.Context, candidate *model.Virtual
 		action, freezeSeconds, ruleRetryCount := failureDecision.Action, failureDecision.FreezeSeconds, failureDecision.RetryCount
 		// 记录该 custom 候选的失败尝试摘要，供最终日志展示候选链故障转移过程喵。
 		appendVirtualModelCandidateAttempt(c, buildVirtualModelCustomFailureAttempt(c, candidate, candidateRealModelName, customFailure.Failure, retryIndex, startTime))
-		ownerUserID := c.GetInt("id")
+		// 计数按模型属主归属：全局虚拟模型归系统级属主 0，所有调用者共用同一份失败计数喵。
+		ownerUserID := virtualModelStateOwnerUserID(c)
 		// 规则级连续失败阈值：只统计"匹配当前选中规则"的失败，其它错误类型既不计数也不清零喵。
 		ruleFroze, ruleFreezeError := virtualmodelservice.RecordCandidateRuleConsecutiveFailure(ownerUserID, *candidate, failureDecision, common.GetTimestamp())
 		// 喵~防御：规则级计数写入失败时保守中止候选链，避免上游故障扩大为循环请求喵。
@@ -2072,14 +2145,22 @@ func applyInternalVirtualModelCandidate(c *gin.Context, modelRequest *ModelReque
 	if common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) {
 		allowedModels, foundLimit := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
 		modelLimit, validLimit := allowedModels.(map[string]bool)
-		matchingModelName := ratio_setting.FormatMatchingModelName(candidate.RealModelName)
-		if !foundLimit || !validLimit || (!modelLimit[candidate.RealModelName] && !modelLimit[matchingModelName]) {
+		// 全局虚拟模型的候选由管理员配置，调用者只需要在白名单里放行 virtual/<名字>；
+		// 个人虚拟模型保持校验候选真实模型名的既有行为喵。
+		limitModelName := candidate.RealModelName
+		limitMatchingModelName := ratio_setting.FormatMatchingModelName(candidate.RealModelName)
+		if isGlobalVirtualModelRequest(c) {
+			limitModelName = virtualModelName
+			limitMatchingModelName = ratio_setting.FormatMatchingModelName(virtualModelName)
+		}
+		if !foundLimit || !validLimit || (!modelLimit[limitModelName] && !modelLimit[limitMatchingModelName]) {
 			abortWithOpenAiMessage(c, http.StatusForbidden, "token does not have access to the virtual model candidate", types.ErrorCode("virtual_model_not_found"))
 			return false
 		}
 	}
 	// 喵~防御：候选分组必须属于当前 API Key 的可访问范围，避免私有模型升级调用方权限喵。
-	if !service.GetRequestUserGroupAccess(c).Allows(candidate.GroupName) {
+	// 候选级跨权限开关开启时跳过这道检查：管理员明确允许无权用户调用该候选并按候选价格计价喵。
+	if !candidate.AllowCrossGroupCall && !service.GetRequestUserGroupAccess(c).Allows(candidate.GroupName) {
 		abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorGroupAccessDenied), types.ErrorCode("group_access_denied"))
 		return false
 	}

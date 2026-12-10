@@ -7,15 +7,15 @@ const (
 	ContextKeyPromptTokens    ContextKey = "prompt_tokens"
 	ContextKeyEstimatedTokens ContextKey = "estimated_tokens"
 
-	ContextKeyOriginalModel              ContextKey = "original_model"
+	ContextKeyOriginalModel ContextKey = "original_model"
 	// ContextKeySelectedModel is the concrete model selected by Auto routing
 	// for the current channel. OriginalModel remains the client-facing model
 	// used for billing, logs, and retry accounting.
-	ContextKeySelectedModel               ContextKey = "selected_model"
-	ContextKeyRequestStartTime            ContextKey = "request_start_time"
-	ContextKeyVirtualModelName            ContextKey = "virtual_model_name"
-	ContextKeyVirtualModelExecutionState  ContextKey = "virtual_model_execution_state"
-	ContextKeyInternalCandidateApplied    ContextKey = "virtual_model_internal_candidate_applied"
+	ContextKeySelectedModel              ContextKey = "selected_model"
+	ContextKeyRequestStartTime           ContextKey = "request_start_time"
+	ContextKeyVirtualModelName           ContextKey = "virtual_model_name"
+	ContextKeyVirtualModelExecutionState ContextKey = "virtual_model_execution_state"
+	ContextKeyInternalCandidateApplied   ContextKey = "virtual_model_internal_candidate_applied"
 	// ContextKeyVirtualModelProbeParameters 保存当前内部候选解析出的流式探测参数，供 relay 层放流前探测使用喵。
 	ContextKeyVirtualModelProbeParameters ContextKey = "virtual_model_probe_parameters"
 	// ContextKeyVirtualModelFakeStream 标记内部候选开启流转伪流，relay 层全量缓存到 [DONE] 再一次性伪流回放喵。
@@ -36,6 +36,9 @@ const (
 	ContextKeyVirtualModelFailureLogged ContextKey = "virtual_model_failure_logged"
 	// ContextKeyVirtualBilling 承载虚拟模型请求的候选级与请求级计费累计，供候选级日志与总体累计额度使用喵。
 	ContextKeyVirtualBilling ContextKey = "virtual_model_billing"
+	// ContextKeyVirtualModelFixedPricing 保存全局虚拟模型独立定价的执行期快照，供 relay 层取价覆盖使用喵。
+	// 只有开启独立定价的全局虚拟模型请求会写入该键，普通请求与按候选价格计费的请求读不到它喵。
+	ContextKeyVirtualModelFixedPricing ContextKey = "virtual_model_fixed_pricing"
 	// ContextKeyUpstreamModelRelay 标记请求已注入自定义上游临时渠道，后续由原生 relay 中转链执行（自动格式转换）喵。
 	ContextKeyUpstreamModelRelay ContextKey = "upstream_model_relay"
 	// ContextKeyUpstreamModelRelayContext 保存自定义上游 relay 执行的结算上下文（模型/预扣/共享等）喵。

@@ -151,6 +151,11 @@ func RegisterSkippedCandidateBilling(c *gin.Context, relayInfo *relaycommon.Rela
 	if c == nil || relayInfo == nil || virtualBillingFromContext(c) == nil {
 		return
 	}
+	// 独立定价下被跳过或失败的候选不计费：一次请求只对最终成功的候选计一次，
+	// 因此这里不登记待结算额度，调用方会按原逻辑退还该候选的预扣喵。
+	if _, fixedPricingEnabled := common.GetContextKey(c, constant.ContextKeyVirtualModelFixedPricing); fixedPricingEnabled {
+		return
+	}
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
 	// 复用与成功结算同一套摘要计算，保证跳过候选与成功候选的价格口径一致喵。
