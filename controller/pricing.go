@@ -103,6 +103,8 @@ func GetPricing(c *gin.Context) {
 	if !groupAccess.HasCustomMode() || groupAccess.AllowsBuiltinGroup(constant.GroupUserShared) {
 		pricing = appendSharedUpstreamPricing(pricing, userId)
 	}
+	// 追加对调用者可见的全局虚拟模型条目，条目自带注册地分组、固定价或候选价格范围喵。
+	pricing = appendGlobalVirtualModelPricing(pricing, c, group)
 	// 分组描述已由上游的 visibleDescriptions（console 设置）统一提供，此处不再重复拼装喵。
 	// check groupRatio contains usableGroup
 	for group := range ratio_setting.GetGroupRatioCopy() {

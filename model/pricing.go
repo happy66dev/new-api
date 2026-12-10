@@ -84,6 +84,55 @@ type Pricing struct {
 	ShareOwnerUserID    int    `json:"share_owner_user_id,omitempty"`
 	BalanceCents        *int64 `json:"balance_cents,omitempty"`
 	AvailableCents      *int64 `json:"available_cents,omitempty"`
+	// 以下字段仅用于全局虚拟模型条目，普通模型与用户共享模型不填充喵。
+	// VirtualModelID 是全局虚拟模型编号，供前端详情与导入入口使用喵。
+	VirtualModelID int `json:"virtual_model_id,omitempty"`
+	// VirtualPricingMode 是计费方式：candidate 按候选价格，fixed 独立定价喵。
+	VirtualPricingMode string `json:"virtual_pricing_mode,omitempty"`
+	// VirtualPriceRange 是按候选价格计费时的价格范围，按实扣口径（候选分组定价 × 分组倍率）计算喵。
+	VirtualPriceRange *VirtualModelPriceRange `json:"virtual_price_range,omitempty"`
+	// VirtualFixedPrices 是独立定价时管理员填写的原始金额，未乘分组倍率喵。
+	VirtualFixedPrices *VirtualModelFixedPrices `json:"virtual_fixed_prices,omitempty"`
+	// VirtualImportable 标记普通用户能否把该模型导入到自己名下喵。
+	VirtualImportable bool `json:"virtual_importable,omitempty"`
+	// VirtualStatsLevel 是统计级别：virtual 按虚拟模型本身，candidate 按命中候选喵。
+	VirtualStatsLevel string `json:"virtual_stats_level,omitempty"`
+	// VirtualCandidateCount 是候选数量，含停用候选喵。
+	VirtualCandidateCount int `json:"virtual_candidate_count,omitempty"`
+}
+
+// VirtualModelPriceRange 描述按候选价格计费时全局虚拟模型的价格范围喵。
+// 数值已乘调用者的分组倍率，与实际扣费口径一致；按量与按次分开给出，混合时两种都显示喵。
+type VirtualModelPriceRange struct {
+	// HasPerToken 标记是否存在按量计费的内部候选喵。
+	HasPerToken bool `json:"has_per_token"`
+	// PerTokenMin 是按量计费的最低输入价，单位：美元/百万 token喵。
+	PerTokenMin float64 `json:"per_token_min"`
+	// PerTokenMax 是按量计费的最高输入价，单位：美元/百万 token喵。
+	PerTokenMax float64 `json:"per_token_max"`
+	// HasPerCall 标记是否存在按次计费的内部候选喵。
+	HasPerCall bool `json:"has_per_call"`
+	// PerCallMin 是按次计费的最低单价，单位：美元/次喵。
+	PerCallMin float64 `json:"per_call_min"`
+	// PerCallMax 是按次计费的最高单价，单位：美元/次喵。
+	PerCallMax float64 `json:"per_call_max"`
+	// FreeCandidateCount 是不计费的自定义候选数量喵。
+	FreeCandidateCount int `json:"free_candidate_count"`
+}
+
+// VirtualModelFixedPrices 描述独立定价时管理员填写的原始金额喵。
+// 金额单位：输入/输出/缓存读取/缓存写入为美元/百万 token，按次单价为美元/次；均未乘分组倍率喵。
+type VirtualModelFixedPrices struct {
+	// InputPrice 输入价，单位：美元/百万 token喵。
+	InputPrice float64 `json:"input_price"`
+	// OutputPrice 输出价，单位：美元/百万 token喵。
+	OutputPrice float64 `json:"output_price"`
+	// CacheReadPrice 缓存读取价，单位：美元/百万 token喵。
+	CacheReadPrice float64 `json:"cache_read_price"`
+	// CacheWritePrice 缓存写入价，单位：美元/百万 token喵。
+	CacheWritePrice float64 `json:"cache_write_price"`
+	// PerCallPrice 按次单价，单位：美元/次喵。
+	PerCallPrice float64 `json:"per_call_price"`
 }
 
 type PricingVendor struct {

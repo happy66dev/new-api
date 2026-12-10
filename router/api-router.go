@@ -34,6 +34,9 @@ func SetApiRouter(router *gin.Engine) {
 		//apiRouter.GET("/midjourney", controller.GetMidjourney)
 		apiRouter.GET("/home_page_content", controller.GetHomePageContent)
 		apiRouter.GET("/pricing", middleware.HeaderNavModuleAuth("pricing"), controller.GetPricing)
+		// 模型广场里的全局虚拟模型：详情只对能访问注册地分组的登录用户开放，导入同样需要登录喵。
+		apiRouter.GET("/pricing/virtual-models/:id", middleware.UserAuth(), controller.GetGlobalVirtualModelSquareDetail)
+		apiRouter.POST("/pricing/virtual-models/:id/import", middleware.UserAuth(), controller.ImportGlobalVirtualModelFromSquare)
 		perfMetricsRoute := apiRouter.Group("/perf-metrics")
 		perfMetricsRoute.Use(middleware.HeaderNavModulePublicOrUserAuth("pricing"))
 		{

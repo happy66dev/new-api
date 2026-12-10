@@ -881,6 +881,65 @@ func IsGlobalVirtualModelNameTaken(normalizedName string, excludeVirtualModelID 
 	return existingModelCount > 0, nil
 }
 
+// GetVirtualModelRuleFailureCounters 读取候选的规则级连续失败计数喵。
+// 输入：属主编号与候选稳定标识列表；输出：候选标识 -> 规则序号 -> 连续失败次数喵。
+// 边界条件：属主 0 表示系统级全局虚拟模型；空标识列表直接返回空映射，避免生成无条件查询喵。
+func GetVirtualModelRuleFailureCounters(ownerUserID int, candidateKeys []string) (map[string]map[int]int, error) {
+	countersByCandidateKey := make(map[string]map[int]int)
+	// 喵~防御：负数属主或空标识列表直接返回空映射，避免生成无条件查询喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || len(candidateKeys) == 0 {
+		return countersByCandidateKey, nil
+	}
+	counters := make([]VirtualModelRuleFailureCounter, 0)
+	if queryError := DB.Where("owner_user_id = ? AND candidate_key IN ?", ownerUserID, candidateKeys).Find(&counters).Error; queryError != nil {
+		return nil, queryError
+	}
+	for _, counter := range counters {
+		// 惰性建表：绝大多数候选没有任何规则计数，能省掉一次 map 分配喵。
+		if _, exists := countersByCandidateKey[counter.CandidateKey]; !exists {
+			countersByCandidateKey[counter.CandidateKey] = make(map[int]int)
+		}
+		countersByCandidateKey[counter.CandidateKey][counter.RuleOrder] = counter.ConsecutiveFails
+	}
+	return countersByCandidateKey, nil
+}
+
+// GetVirtualModelInternalFreezeStatesAll 读取内部候选的自动冻结状态（含已过期的连续失败计数）喵。
+// 与 GetActiveVirtualModelInternalFreezeStates 的区别：这里不过滤到期时间，用于详情页展示完整计数喵。
+func GetVirtualModelInternalFreezeStatesAll(ownerUserID int, candidateIDs []int) (map[int]VirtualModelInternalFreezeState, error) {
+	freezeStatesByCandidate := make(map[int]VirtualModelInternalFreezeState)
+	// 喵~防御：负数属主或空候选集合直接返回空映射，避免生成无条件查询喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || len(candidateIDs) == 0 {
+		return freezeStatesByCandidate, nil
+	}
+	freezeStates := make([]VirtualModelInternalFreezeState, 0)
+	if queryError := DB.Where("owner_user_id = ? AND candidate_id IN ?", ownerUserID, candidateIDs).Find(&freezeStates).Error; queryError != nil {
+		return nil, queryError
+	}
+	for _, freezeState := range freezeStates {
+		freezeStatesByCandidate[freezeState.CandidateID] = freezeState
+	}
+	return freezeStatesByCandidate, nil
+}
+
+// GetVirtualModelCustomFreezeStatesAll 读取自定义候选的自动冻结状态（含已过期的连续失败计数）喵。
+// 与 GetVirtualModelCustomFreezeStates 的区别：这里不过滤到期时间，用于详情页展示完整计数喵。
+func GetVirtualModelCustomFreezeStatesAll(ownerUserID int, identityDigests []string) (map[string]VirtualModelCustomFreezeState, error) {
+	freezeStatesByIdentity := make(map[string]VirtualModelCustomFreezeState)
+	// 喵~防御：负数属主或空身份集合直接返回空映射，避免生成无条件查询喵。
+	if ownerUserID < GlobalVirtualModelOwnerID || len(identityDigests) == 0 {
+		return freezeStatesByIdentity, nil
+	}
+	freezeStates := make([]VirtualModelCustomFreezeState, 0)
+	if queryError := DB.Where("owner_user_id = ? AND identity_digest IN ?", ownerUserID, identityDigests).Find(&freezeStates).Error; queryError != nil {
+		return nil, queryError
+	}
+	for _, freezeState := range freezeStates {
+		freezeStatesByIdentity[freezeState.IdentityDigest] = freezeState
+	}
+	return freezeStatesByIdentity, nil
+}
+
 // VirtualModelCandidateSnapshot 保存一次虚拟模型请求的候选不可变执行配置喵。
 type VirtualModelCandidateSnapshot struct {
 	CandidateID        int                    // 候选唯一编号，用于冻结、规则和审计关联喵。
