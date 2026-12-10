@@ -166,3 +166,12 @@
 | P5 | 前端控制台与广场、三库验证 | typecheck、lint、前端测试、三库迁移验证 |
 
 每一期完成后单独提交，提交信息使用中文并以「喵」结尾。
+
+## 11. 实现补充（落地时新增）
+
+- 用户虚拟模型开关：新增系统选项 `UserVirtualModelEnabled`（默认开启）。关闭后个人虚拟模型不可创建、编辑、分享、导入与调用：个人路由组与广场导入接口挂 `RequireUserVirtualModelEnabled` 中间件返回 403，执行链对个人模型按 `virtual_model_not_found` 处理；系统级全局虚拟模型的管理与调用不受影响。
+- 独立定价实扣价：广场条目新增 `virtual_fixed_prices_billed`、详情新增 `fixed_prices_billed`，金额已乘调用者的用户分组倍率；前端优先展示实扣价，调用者分组倍率不可用时回退展示原始金额并提示「最终价还需乘以你的分组倍率」。
+- 全局候选校验加固：全局虚拟模型的候选不允许引用用户上游（`upstream_model_id` 必须为空）；内部候选的分组必须是站点真实分组（非空、非 `auto`、存在于倍率表）。
+- 悬停候选分布接口：`GET /api/pricing/virtual-model-distribution?model=<聚合名>&hours=<1~720>`，按别名或 `virtual/<名字>` 匹配对调用者可见的全局虚拟模型，普通用户按候选脱敏隐藏模型名。
+- 统计表模型名列扩容：SQLite 的 `varchar` 不强制长度故跳过；MySQL 用 `MODIFY COLUMN`、PostgreSQL 用 `ALTER COLUMN TYPE`，均不加非空约束以免历史空值导致迁移失败。
+- 验证范围：本地仅在 SQLite 上验证；MySQL / MariaDB / PostgreSQL 与 ClickHouse 日志库本地无实例，未做实机验证。
