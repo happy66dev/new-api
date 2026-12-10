@@ -35,22 +35,42 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-import { createVirtualModel, updateVirtualModel } from '../api'
-import type { VirtualModel, VirtualModelInput } from '../api'
+import { createServerError } from '@/lib/server-error-message'
+
+import {
+  createVirtualModel,
+  updateVirtualModel,
+  type VirtualModel,
+  type VirtualModelInput,
+  type VirtualModelScope,
+} from '../api'
+import {
+  createGlobalVirtualModelDraft,
+  isVirtualModelNameConflictError,
+  validateGlobalVirtualModelDraft,
+  type GlobalVirtualModelDraft,
+} from '../lib/global-virtual-model'
+import { VirtualModelPricingFields } from './virtual-model-pricing-fields'
+import { VirtualModelSquareFields } from './virtual-model-square-fields'
 
 // VirtualModelDrawer 提供创建/编辑虚拟模型基本信息的一体化抽屉喵。
 // 抽屉只承载模型编辑这一个功能；候选链、失效规则与授权仍在页面选项卡中配置喵。
+// scope 为 global 时额外展示「模型广场」选项卡，并改走管理员接口喵。
 export function VirtualModelDrawer({
   open,
   onOpenChange,
   model,
+  scope = 'personal',
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   model?: VirtualModel | null
+  scope?: VirtualModelScope
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  // isGlobal 标记当前抽屉是否在管理全局虚拟模型，决定选项卡、名称可编辑性与提交接口喵。
+  const isGlobal = scope === 'global'
   // 基本信息表单的受控状态，字符串字段避免输入中间态被过早截断喵。
   const [normalizedName, setNormalizedName] = useState('')
   const [displayName, setDisplayName] = useState('')
@@ -60,6 +80,10 @@ export function VirtualModelDrawer({
   const [maxLoopRounds, setMaxLoopRounds] = useState('1')
   // 流转伪流配置：全量缓存到 [DONE] 后一次性伪流发出，断流失败由全局兜底失败规则统一决策喵。
   const [fakeStreamEnabled, setFakeStreamEnabled] = useState(false)
+  // 全局专属草稿：广场展示、注册地分组、计费方式、统计级别与导入开关喵。
+  const [globalDraft, setGlobalDraft] = useState<GlobalVirtualModelDraft>(() =>
+    createGlobalVirtualModelDraft(model)
+  )
   const [isSavingBasics, setIsSavingBasics] = useState(false)
 
   // 打开状态或编辑对象变化时重置本地草稿，避免把上一次模型字段带入新模型喵。
@@ -72,13 +96,20 @@ export function VirtualModelDrawer({
     setTotalTimeoutSeconds(String(model?.total_timeout_seconds ?? 120))
     setMaxLoopRounds(String(model?.max_loop_rounds ?? 1))
     setFakeStreamEnabled(model?.fake_stream_enabled ?? false)
+    // 全局草稿同样按当前模型重建，切换模型时不会残留上一个模型的广场与定价配置喵。
+    setGlobalDraft(createGlobalVirtualModelDraft(model))
   }, [model, open])
+
+  // updateGlobalDraft 只覆盖被改动的字段，其余全局配置保持草稿里的原值喵。
+  const updateGlobalDraft = (patch: Partial<GlobalVirtualModelDraft>) => {
+    setGlobalDraft((currentDraft) => ({ ...currentDraft, ...patch }))
+  }
 
   // saveBasics 保存或创建模型基本信息，成功后刷新列表让选项卡展示最新配置喵。
   const saveBasics = async () => {
-    // 喵~防御：创建时必须提供合法资源名，编辑模式沿用既有名称喵。
+    // 喵~防御：资源名必须是合法字符且长度受限；全局模型允许改名，因此编辑模式也要重新校验喵。
     const trimmedNormalizedName = normalizedName.trim()
-    if (!model && !/^[A-Za-z0-9_-]{1,96}$/.test(trimmedNormalizedName)) {
+    if (!/^[A-Za-z0-9_-]{1,96}$/.test(trimmedNormalizedName)) {
       toast.error(t('Virtual model name can only contain letters, numbers, hyphens, and underscores'))
       return
     }
@@ -112,22 +143,48 @@ export function VirtualModelDrawer({
     }
     try {
       setIsSavingBasics(true)
+      // 全局模型在基础字段之上追加广场展示、注册地分组、计费与统计配置；校验失败会抛出可展示的错误喵。
+      const payload: VirtualModelInput = isGlobal
+        ? {
+            ...input,
+            // 喵~防御：全局接口会整体覆盖断流处理措施与重试次数，而抽屉没有对应输入，
+            // 因此原样回传已保存的值，避免管理员改别的字段时把这两项静默清零喵。
+            stream_cut_action: model?.stream_cut_action ?? '',
+            stream_cut_retries: model?.stream_cut_retries ?? 0,
+            ...validateGlobalVirtualModelDraft(globalDraft, t),
+          }
+        : input
       const response = model
-        ? await updateVirtualModel(model.id, input)
-        : await createVirtualModel(input)
+        ? await updateVirtualModel(model.id, payload, scope)
+        : await createVirtualModel(payload, scope)
       // 喵~防御：业务失败必须抛出后端消息，不能把过期版本伪装成保存成功喵。
       if (!response.success) {
-        throw new Error(response.message || t('Unable to save virtual model'))
+        throw createServerError(response, t('Unable to save virtual model'))
       }
       toast.success(t('Virtual model saved'))
       // 刷新列表让选项卡拿到最新模型版本与配置喵。
       void queryClient.invalidateQueries({ queryKey: ['virtual-models'] })
       onOpenChange(false)
     } catch (error) {
+      // 全局模型与个人模型共用调用名空间，撞名时给出说明互斥规则的中性提示喵。
+      if (isVirtualModelNameConflictError(error)) {
+        toast.error(
+          t('This virtual model name is already used by a personal or global virtual model. Please choose another name.')
+        )
+        return
+      }
       toast.error(error instanceof Error ? error.message : t('Unable to save virtual model'))
     } finally {
       setIsSavingBasics(false)
     }
+  }
+
+  // saveButtonLabel 按保存中、编辑、创建三种状态给出按钮文案，用 if-else 避免嵌套三元表达式喵。
+  let saveButtonLabel = t('Create virtual model')
+  if (isSavingBasics) {
+    saveButtonLabel = t('Saving')
+  } else if (model) {
+    saveButtonLabel = t('Save changes')
   }
 
   return (
@@ -146,6 +203,8 @@ export function VirtualModelDrawer({
               <TabsTrigger value='basic'>{t('Basic Information')}</TabsTrigger>
               {/* 目标模式选项卡承载候选循环重试配置，参考 autoapi 的 target_mode 语义喵。 */}
               <TabsTrigger value='target'>{t('Target Mode')}</TabsTrigger>
+              {/* 全局虚拟模型专属：广场展示、注册地分组、计费方式与统计级别喵。 */}
+              {isGlobal && <TabsTrigger value='square'>{t('Model Square')}</TabsTrigger>}
             </TabsList>
             {/* 基本信息选项卡：只保留名称信息与是否启用喵。 */}
             <TabsContent className='mt-4' value='basic'>
@@ -160,15 +219,23 @@ export function VirtualModelDrawer({
                   {/* 名称标签与帮助图标同排，悬停看短提示、点击看完整教程喵。 */}
                   <span className='flex items-center gap-1'>
                     {t('Virtual model name')}
-                    <HelpHint hint={t('The model identifier after virtual/. It cannot be changed after creation.')}>
-                      <p>{t('Only ASCII letters, digits, hyphens, and underscores are allowed, up to 96 characters. API calls use the full name virtual/<name>. Choose a stable name because it cannot be modified after creation.')}</p>
-                    </HelpHint>
+                    {/* 个人模型沿用「创建后不可改」的口径；全局模型允许改名，帮助改为强调全站唯一喵。 */}
+                    {isGlobal ? (
+                      <HelpHint hint={t('The model identifier after virtual/. It must be unique across all personal and global virtual models.')}>
+                        <p>{t('Only ASCII letters, digits, hyphens, and underscores are allowed, up to 96 characters. API calls use the full name virtual/<name>. The name must be unique across all personal and global virtual models. Changing it changes the call name for every user.')}</p>
+                      </HelpHint>
+                    ) : (
+                      <HelpHint hint={t('The model identifier after virtual/. It cannot be changed after creation.')}>
+                        <p>{t('Only ASCII letters, digits, hyphens, and underscores are allowed, up to 96 characters. API calls use the full name virtual/<name>. Choose a stable name because it cannot be modified after creation.')}</p>
+                      </HelpHint>
+                    )}
                   </span>
                   <Input
                     value={normalizedName}
                     onChange={(event) => setNormalizedName(event.target.value)}
                     placeholder='research-route'
-                    disabled={Boolean(model) || isSavingBasics}
+                    // 个人模型编辑时禁止改名（保持既有行为）；全局模型允许改名，由后端校验全站唯一喵。
+                    disabled={(!isGlobal && Boolean(model)) || isSavingBasics}
                   />
                 </label>
                 <label className='grid gap-1 text-sm font-medium'>
@@ -256,6 +323,23 @@ export function VirtualModelDrawer({
                 </div>
               </SideDrawerSection>
             </TabsContent>
+            {/* 模型广场选项卡：只在全局范围出现，承载广场展示、注册地分组、计费与统计配置喵。 */}
+            {isGlobal && (
+              <TabsContent className='mt-4' value='square'>
+                <div className='space-y-6'>
+                  <VirtualModelSquareFields
+                    draft={globalDraft}
+                    onChange={updateGlobalDraft}
+                    disabled={isSavingBasics}
+                  />
+                  <VirtualModelPricingFields
+                    draft={globalDraft}
+                    onChange={updateGlobalDraft}
+                    disabled={isSavingBasics}
+                  />
+                </div>
+              </TabsContent>
+            )}
           </Tabs>
         </div>
 
@@ -264,7 +348,7 @@ export function VirtualModelDrawer({
             {t('Close')}
           </SheetClose>
           <Button type='button' onClick={() => void saveBasics()} disabled={isSavingBasics} className='w-full sm:w-auto'>
-            {isSavingBasics ? t('Saving') : model ? t('Save changes') : t('Create virtual model')}
+            {saveButtonLabel}
           </Button>
         </SheetFooter>
       </SheetContent>

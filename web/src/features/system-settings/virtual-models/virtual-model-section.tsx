@@ -33,8 +33,13 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 
-import { SettingsForm } from '../components/settings-form-layout'
+import {
+  SettingsForm,
+  SettingsSwitchContent,
+  SettingsSwitchItem,
+} from '../components/settings-form-layout'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
@@ -51,8 +56,10 @@ const MIN_UPSTREAM_ATTEMPT_LIMIT = 1
 // 单请求上游尝试上限的允许上限，单位：次，与后端 ValidateUpstreamAttemptLimit 保持一致喵。
 const MAX_UPSTREAM_ATTEMPT_LIMIT = 10000
 
-// 表单契约：两个字段都声明为可选，因为不同入口只展示自己负责的那一个喵。
+// 表单契约：三个字段都声明为可选，因为不同入口只展示自己负责的那一个喵。
 const virtualModelSchema = z.object({
+  // 用户（个人）虚拟模型功能开关喵。
+  UserVirtualModelEnabled: z.boolean().optional(),
   // 虚拟模型失败重试的最低间隔，单位：秒喵。
   VirtualModelRetryMinIntervalSeconds: z.coerce
     .number()
@@ -89,6 +96,7 @@ const buildFormDefaults = (
   defaults: VirtualModelSectionProps['defaultValues']
 ): VirtualModelFormInput => ({
   // 仅回填调用方提供的字段，未提供的字段保持 undefined，避免渲染无关输入框喵。
+  UserVirtualModelEnabled: defaults.UserVirtualModelEnabled,
   VirtualModelRetryMinIntervalSeconds:
     defaults.VirtualModelRetryMinIntervalSeconds,
   // 上游尝试上限同理，models 页入口不传该字段，保持 undefined 即可喵。
@@ -112,6 +120,9 @@ export function VirtualModelSection(props: VirtualModelSectionProps) {
   // 服务端配置刷新后同步到表单，避免保存后仍显示旧值喵。
   useResetForm(form, formDefaults)
 
+  // 是否展示用户虚拟模型开关，由调用方是否传入该字段决定喵。
+  const showsUserSwitch =
+    props.defaultValues.UserVirtualModelEnabled !== undefined
   // 是否展示最低重试间隔输入框，由调用方是否传入该字段决定喵。
   const showsRetryInterval =
     props.defaultValues.VirtualModelRetryMinIntervalSeconds !== undefined
@@ -121,7 +132,18 @@ export function VirtualModelSection(props: VirtualModelSectionProps) {
 
   const onSubmit = async (values: VirtualModelFormValues) => {
     // 收集本次真正发生变化的设置项，未变化的字段不写库喵。
-    const changedOptions: { key: string; value: number }[] = []
+    const changedOptions: { key: string; value: number | boolean }[] = []
+    // 喵~防御：开关可能为 undefined（该入口不展示它），必须先判空再比较喵。
+    if (
+      values.UserVirtualModelEnabled !== undefined &&
+      values.UserVirtualModelEnabled !==
+        props.defaultValues.UserVirtualModelEnabled
+    ) {
+      changedOptions.push({
+        key: 'UserVirtualModelEnabled',
+        value: values.UserVirtualModelEnabled,
+      })
+    }
     // 喵~防御：字段可能为 undefined（该入口不展示它），必须先判空再比较喵。
     if (
       values.VirtualModelRetryMinIntervalSeconds !== undefined &&
@@ -164,6 +186,33 @@ export function VirtualModelSection(props: VirtualModelSectionProps) {
             isSaving={updateOption.isPending}
             saveLabel='Save virtual model settings'
           />
+          {showsUserSwitch ? (
+            <FormField
+              control={form.control}
+              name='UserVirtualModelEnabled'
+              render={({ field }) => (
+                <SettingsSwitchItem>
+                  <SettingsSwitchContent>
+                    <FormLabel>
+                      {t('Allow users to use personal virtual models')}
+                    </FormLabel>
+                    <FormDescription>
+                      {t(
+                        'Controls whether users can create, edit, share, import and call their own virtual models (virtual/...). Turning it off makes personal virtual models unavailable and rejects calls to them. Global virtual models managed by administrators are not affected.'
+                      )}
+                    </FormDescription>
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    {/* 喵~防御：字段可能为 undefined，开关按关闭渲染避免受控组件警告喵。 */}
+                    <Switch
+                      checked={field.value ?? false}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </SettingsSwitchItem>
+              )}
+            />
+          ) : null}
           {showsRetryInterval ? (
             <FormField
               control={form.control}

@@ -18,9 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { VChart } from '@visactor/react-vchart'
 import { BarChart3, Trophy } from 'lucide-react'
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { VirtualModelDistributionTooltip } from '@/features/dashboard/components/models/virtual-model-distribution-tooltip'
+import {
+  readVirtualModelTooltipModelName,
+  type VirtualModelDistributionTooltipRender,
+} from '@/features/dashboard/lib/virtual-model-distribution'
 import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
 
@@ -33,6 +38,15 @@ const PERIOD_DESCRIPTIONS: Record<RankingPeriod, string> = {
   week: 'Weekly token usage by model across the past few weeks',
   month: 'Daily token usage by model across the past month',
   year: 'Weekly token usage by model across the past year',
+}
+
+// 各周期对应的统计窗口，单位：小时；与后端排行榜的滚动窗口保持一致。
+// 年度窗口超出分布接口的 720 小时上限，会在请求前被截断到 720。
+const PERIOD_WINDOW_HOURS: Record<RankingPeriod, number> = {
+  today: 24,
+  week: 24 * 7,
+  month: 24 * 30,
+  year: 24 * 365,
 }
 
 const TOOLTIP_MAX_ROWS = 10
@@ -76,6 +90,19 @@ export function ModelsSection(props: ModelsSectionProps) {
     () => props.rows.reduce((s, r) => s + r.total_tokens, 0),
     [props.rows]
   )
+
+  // 悬停提示的追加内容：把「实际命中的候选」渲染进原生 tooltip，原生行保持不变。
+  // 只有 tooltip 内容变化（悬停的图元变了）时图表才会调用它，所以请求天然只在悬停时发出。
+  const distributionTooltipRender =
+    useCallback<VirtualModelDistributionTooltipRender>(
+      (_tooltipElement, _actualTooltip, params) => (
+        <VirtualModelDistributionTooltip
+          modelName={readVirtualModelTooltipModelName(params?.datum, 'model')}
+          windowHours={PERIOD_WINDOW_HOURS[props.period]}
+        />
+      ),
+      [props.period]
+    )
 
   const spec = useMemo(() => {
     if (orderedPoints.length === 0) return null
@@ -158,10 +185,20 @@ export function ModelsSection(props: ModelsSectionProps) {
             return result
           },
         },
+        // 保留原生 tooltip 的标题与各行，只在其内部追加候选分布节点。
+        reserveDefaultTooltip: true,
+        // 追加内容的渲染函数；该模型不是全局虚拟模型（接口返回 404）时它不渲染任何节点。
+        tooltipRender: distributionTooltipRender,
       },
       animationAppear: { duration: 500 },
     }
-  }, [chartGridColor, chartTextColor, orderedPoints, t])
+  }, [
+    chartGridColor,
+    chartTextColor,
+    distributionTooltipRender,
+    orderedPoints,
+    t,
+  ])
 
   return (
     <section className='bg-card overflow-hidden rounded-lg border'>

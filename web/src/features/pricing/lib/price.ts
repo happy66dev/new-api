@@ -131,8 +131,10 @@ function hasRatio(value: number | null | undefined): boolean {
  *    - Return: 1 × 4 / 7 = 0.571
  *    - formatCurrencyFromUSD(0.571) → 0.571 × 7 = ¥4 ✓
  *    - Normal price: ¥7, Recharge price: ¥4 (cheaper!)
+ *
+ * 全局虚拟模型的价格展示复用同一套充值换算，保证与普通模型口径一致喵。
  */
-function applyRechargeRate(
+export function applyRechargeRate(
   price: number,
   showWithRecharge: boolean,
   priceRate: number,

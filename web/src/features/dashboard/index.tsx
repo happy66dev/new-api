@@ -32,6 +32,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { ROLE } from '@/lib/roles'
+import { computeTimeRange } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -218,6 +219,16 @@ export function Dashboard() {
   )
   const [flowSensitiveVisible, setFlowSensitiveVisible] = useState(true)
 
+  // 看板当前筛选窗口的小时数，供「调用趋势」折线图悬停时查询候选分布使用。
+  const modelWindowHours = useMemo(() => {
+    const timeRange = computeTimeRange(
+      getDefaultDays(modelFilters.time_granularity),
+      modelFilters.start_timestamp,
+      modelFilters.end_timestamp
+    )
+    return (timeRange.end_timestamp - timeRange.start_timestamp) / 3600
+  }, [modelFilters])
+
   const handleFilterChange = useCallback((filters: DashboardFilters) => {
     setModelFilters(filters)
   }, [])
@@ -386,6 +397,7 @@ export function Dashboard() {
                     timeGranularity={
                       modelFilters.time_granularity || DEFAULT_TIME_GRANULARITY
                     }
+                    windowHours={modelWindowHours}
                   />
                 </Suspense>
               </FadeIn>

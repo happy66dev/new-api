@@ -15,8 +15,7 @@ import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { getApiKeys } from '@/features/keys/api'
 
-import type { VirtualModel } from '../api'
-import { replaceVirtualModelBindings } from '../api'
+import { replaceVirtualModelBindings, type VirtualModel } from '../api'
 
 // API_KEY_QUERY_SIZE 覆盖用户常用的 API Key 数量，同时避免控制面首次加载无限量资源喵。
 const API_KEY_QUERY_SIZE = 100

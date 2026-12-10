@@ -512,6 +512,8 @@ export type OperationsSettings = {
 }
 
 export type VirtualModelSettings = {
+  /** 用户（个人）虚拟模型功能开关，关闭后个人虚拟模型不可创建、编辑、分享、导入与调用喵。 */
+  UserVirtualModelEnabled: boolean
   /** 虚拟模型失败重试的最低等待间隔，单位：秒喵。 */
   VirtualModelRetryMinIntervalSeconds: number
   /** 虚拟模型单请求允许发起的上游调用次数上限，单位：次喵。 */

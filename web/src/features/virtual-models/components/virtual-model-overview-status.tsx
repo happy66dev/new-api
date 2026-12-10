@@ -29,6 +29,7 @@ import { cn } from '@/lib/utils'
 
 import {
   getVirtualModelCandidateStatus,
+  type VirtualModelScope,
   type VirtualModelStatus,
 } from '../api'
 
@@ -36,6 +37,8 @@ import {
 type VirtualModelOverviewStatusProps = {
   // modelID 是虚拟模型编号，用于候选抽屉按需拉取候选状态喵。
   modelID: number
+  // scope 决定候选状态接口：全局虚拟模型走管理员接口喵。
+  scope?: VirtualModelScope
   // status 是整体状态响应，可能为空或仍在加载喵。
   status?: VirtualModelStatus | null
   loading?: boolean
@@ -53,6 +56,8 @@ export function VirtualModelOverviewStatus(
 ) {
   const { t } = useTranslation()
   const variant = props.variant ?? 'overview'
+  // candidateScope 缺省时按个人范围请求，保持既有调用方的行为不变喵。
+  const candidateScope = props.scope ?? 'personal'
   // 有真实调用样本时才按可用性着色，否则展示占位符喵。
   const hasData = Boolean(props.status && props.status.request_count > 0)
   const availability = hasData
@@ -64,9 +69,10 @@ export function VirtualModelOverviewStatus(
     label: string
   } | null>(null)
   const candidateQuery = useQuery({
-    queryKey: ['virtual-model-candidate-status', props.modelID, openCandidate?.id],
-    // 喵~防御：仅在候选被选中且模型编号有效时才拉取候选状态喵。
-    queryFn: () => getVirtualModelCandidateStatus(props.modelID, openCandidate!.id),
+    // 查询键带上作用域，个人与全局的同编号候选各自缓存，避免互相读到对方的统计喵。
+    queryKey: ['virtual-model-candidate-status', candidateScope, props.modelID, openCandidate?.id],
+    // 喵~防御：仅在候选被选中且模型编号有效时才拉取候选状态；未选中时用零占位，查询本身处于禁用状态不会发出请求喵。
+    queryFn: () => getVirtualModelCandidateStatus(props.modelID, openCandidate?.id ?? 0, candidateScope),
     enabled: Boolean(props.modelID && openCandidate),
     staleTime: 30 * 1000,
     retry: false,

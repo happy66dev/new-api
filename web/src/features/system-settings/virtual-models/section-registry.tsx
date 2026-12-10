@@ -27,6 +27,8 @@ const VIRTUAL_MODEL_SECTIONS = [
     build: (settings: VirtualModelSettings) => (
       <VirtualModelSection
         defaultValues={{
+          // 用户（个人）虚拟模型功能开关喵。
+          UserVirtualModelEnabled: settings.UserVirtualModelEnabled,
           // 失败重试最低间隔，单位：秒喵。
           VirtualModelRetryMinIntervalSeconds:
             settings.VirtualModelRetryMinIntervalSeconds,

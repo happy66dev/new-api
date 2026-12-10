@@ -25,6 +25,8 @@ import {
 } from './section-registry.tsx'
 
 const defaultVirtualModelSettings: VirtualModelSettings = {
+  // 用户虚拟模型功能默认开启，与后端默认写入的 UserVirtualModelEnabled 保持一致喵。
+  UserVirtualModelEnabled: true,
   // 最低重试间隔默认 1 秒，与后端 DefaultVirtualModelRetryMinIntervalSeconds 保持一致喵。
   VirtualModelRetryMinIntervalSeconds: 1,
   // 上游尝试上限默认 32 次，与后端 GetUpstreamAttemptLimit 的兜底值保持一致喵。

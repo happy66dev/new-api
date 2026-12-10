@@ -29,10 +29,15 @@ import { StatusBadge } from '@/components/status-badge'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
 import { parseTags } from '../lib/filters'
+import {
+  getVirtualCandidateCount,
+  isGlobalVirtualModel,
+} from '../lib/virtual-model-square'
 import type { PricingModel } from '../types'
 import { CachedPriceCell } from './cached-price-cell'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelPriceCell, type ModelPriceCellOptions } from './model-price-cell'
+import { VirtualModelBadge } from './virtual-model-badge'
 
 // ----------------------------------------------------------------------------
 // Pricing Table Columns
@@ -58,6 +63,32 @@ export function usePricingColumns(
         const modelIconKey = model.icon || model.vendor_icon
         const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 14) : null
 
+        // 全局虚拟模型条目额外展示模型简介与候选数量，图标沿用条目自带的图标键喵。
+        if (isGlobalVirtualModel(model)) {
+          // 候选数量缺失或非法时不渲染，避免出现 NaN 喵。
+          const candidateCount = getVirtualCandidateCount(model)
+          return (
+            <div className='flex max-w-full min-w-0 items-start gap-2'>
+              {modelIcon}
+              <div className='min-w-0'>
+                <span className='block truncate font-mono text-sm font-medium'>
+                  {model.model_name}
+                </span>
+                {model.description && (
+                  <span className='text-muted-foreground mt-0.5 line-clamp-2 block text-xs break-words'>
+                    {model.description}
+                  </span>
+                )}
+                {candidateCount !== null && (
+                  <span className='text-muted-foreground/70 mt-0.5 block text-xs'>
+                    {t('{{count}} candidates', { count: candidateCount })}
+                  </span>
+                )}
+              </div>
+            </div>
+          )
+        }
+
         return (
           <div className='flex max-w-full min-w-0 items-center gap-2'>
             {modelIcon}
@@ -74,9 +105,13 @@ export function usePricingColumns(
     {
       accessorKey: 'quota_type',
       header: t('Type'),
-      cell: ({ row }) => (
-        <ModelBillingModeBadge model={row.original} className='-ml-1.5' />
-      ),
+      cell: ({ row }) =>
+        // 全局虚拟模型的计费方式由价格列说明，类型列固定标记为虚拟模型喵。
+        isGlobalVirtualModel(row.original) ? (
+          <VirtualModelBadge className='-ml-1.5' />
+        ) : (
+          <ModelBillingModeBadge model={row.original} className='-ml-1.5' />
+        ),
       size: 110,
       enableSorting: false,
     },

@@ -75,9 +75,16 @@ import {
   type VirtualModelCandidateAuthStyle,
   type VirtualModelCandidateInput,
   type VirtualModelFailureRule,
+  type VirtualModelMaskField,
+  type VirtualModelScope,
 } from '../api'
 import { useVirtualModelAnomalies } from '../hooks/use-virtual-model-anomalies'
+import {
+  VIRTUAL_MODEL_MASK_FIELDS,
+  parseVirtualModelMaskFields,
+} from '../lib/global-virtual-model'
 import { VirtualModelCandidateFailureRulesEditor } from './virtual-model-candidate-failure-rules-editor'
+import { VirtualModelCandidateGlobalSettings } from './virtual-model-candidate-global-settings'
 
 // CandidateDraft 仅保存编辑候选链需要的字段；已有自定义候选的密钥不回填到草稿喵。
 type CandidateDraft = {
@@ -97,6 +104,12 @@ type CandidateDraft = {
   timeoutSeconds: string
   // 引用用户上游模型条目时非空，凭据与真实模型名以该条目为准喵。
   upstreamModelID: number | null
+  // allowCrossGroupCall 候选级跨权限调用开关，仅全局虚拟模型可编辑喵。
+  allowCrossGroupCall: boolean
+  // maskFields 候选级脱敏元素，仅全局虚拟模型可编辑喵。
+  maskFields: VirtualModelMaskField[]
+  // importable 候选是否允许被导入，仅全局虚拟模型可编辑喵。
+  importable: boolean
 }
 
 // DEFAULT_TIMEOUT_SECONDS 是新候选在未改动时的保守单次超时秒数喵。
@@ -130,6 +143,10 @@ function toCandidateDraft(candidate: VirtualModelCandidate): CandidateDraft {
     sourceType: candidate.source_type === 'custom' ? 'custom' : 'internal',
     timeoutSeconds: String(candidate.timeout_seconds),
     upstreamModelID: candidate.upstream_model_id ?? null,
+    // 喵~防御：响应缺省候选级设置时按保守值回填（不跨权限、不脱敏、允许导入），避免误改既有配置喵。
+    allowCrossGroupCall: candidate.allow_cross_group_call ?? false,
+    maskFields: parseVirtualModelMaskFields(candidate.mask_fields),
+    importable: candidate.importable ?? true,
   }
 }
 
@@ -148,6 +165,10 @@ function createCandidateDraft(sourceType: 'internal' | 'custom'): CandidateDraft
     sourceType,
     timeoutSeconds: DEFAULT_TIMEOUT_SECONDS,
     upstreamModelID: null,
+    // 新建候选默认不跨权限、不脱敏、允许导入，与后端「新建默认允许导入」的口径一致喵。
+    allowCrossGroupCall: false,
+    maskFields: [],
+    importable: true,
   }
 }
 
@@ -202,10 +223,12 @@ function InternalCandidateSelector({
 }
 
 // validateCandidateDraft 在提交前拦截空必填项、非法数值和未重新输入的自定义密钥喵。
+// isGlobal 为 true 时额外提交候选级跨权限、脱敏与导入开关；个人模型省略这些字段以保持既有行为喵。
 function validateCandidateDraft(
   candidate: CandidateDraft,
   index: number,
-  t: (key: string, options?: Record<string, unknown>) => string
+  t: (key: string, options?: Record<string, unknown>) => string,
+  isGlobal: boolean
 ): VirtualModelCandidateInput {
   const maxRetries = Number(candidate.maxRetries)
   const timeoutSeconds = Number(candidate.timeoutSeconds)
@@ -220,12 +243,14 @@ function validateCandidateDraft(
   if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 600) {
     throw new Error(t('Candidate {{index}} timeout must be between 1 and 600 seconds', { index: index + 1 }))
   }
+  // candidateInput 承载来源专属字段，校验通过后按作用域追加全局设置再返回喵。
+  let candidateInput: VirtualModelCandidateInput
   if (candidate.sourceType === 'internal') {
     const groupName = candidate.groupName.trim()
     if (!groupName) {
       throw new Error(t('Candidate {{index}} requires a group', { index: index + 1 }))
     }
-    return {
+    candidateInput = {
       id: candidate.id,
       source_type: 'internal',
       enabled: candidate.enabled,
@@ -234,52 +259,78 @@ function validateCandidateDraft(
       group_name: groupName,
       real_model_name: realModelName,
     }
-  }
-
-  const baseURL = candidate.baseURL.trim()
-  const apiKey = candidate.apiKey.trim()
-  // 引用用户上游模型条目时只需提交引用编号，真实模型名与凭据以该条目为准喵。
-  if (candidate.upstreamModelID) {
-    return {
-      id: candidate.id,
-      source_type: 'custom',
-      enabled: candidate.enabled,
-      max_retries: maxRetries,
-      timeout_seconds: timeoutSeconds,
-      upstream_model_id: candidate.upstreamModelID,
+  } else {
+    const baseURL = candidate.baseURL.trim()
+    const apiKey = candidate.apiKey.trim()
+    // 引用用户上游模型条目时只需提交引用编号，真实模型名与凭据以该条目为准喵。
+    if (candidate.upstreamModelID) {
+      candidateInput = {
+        id: candidate.id,
+        source_type: 'custom',
+        enabled: candidate.enabled,
+        max_retries: maxRetries,
+        timeout_seconds: timeoutSeconds,
+        upstream_model_id: candidate.upstreamModelID,
+      }
+    } else {
+      // 喵~防御：新自定义候选需要 URL，已保存候选可不回传脱敏摘要以保留服务端加密地址喵。
+      if (!candidate.id && !baseURL) {
+        throw new Error(t('Candidate {{index}} requires an upstream URL', { index: index + 1 }))
+      }
+      // 喵~防御：新候选没有旧密文可以沿用，已有候选允许留空以让服务端保留加密凭据喵。
+      if (!candidate.id && !apiKey) {
+        throw new Error(t('Candidate {{index}} requires an upstream API Key', { index: index + 1 }))
+      }
+      candidateInput = {
+        id: candidate.id,
+        source_type: 'custom',
+        enabled: candidate.enabled,
+        max_retries: maxRetries,
+        timeout_seconds: timeoutSeconds,
+        base_url: baseURL || undefined,
+        api_key: apiKey || undefined,
+        auth_style: candidate.authStyle,
+        real_model_name: realModelName,
+        upstream_model_id: null,
+      }
     }
   }
-  // 喵~防御：新自定义候选需要 URL，已保存候选可不回传脱敏摘要以保留服务端加密地址喵。
-  if (!candidate.id && !baseURL) {
-    throw new Error(t('Candidate {{index}} requires an upstream URL', { index: index + 1 }))
+  // 个人模型到此为止：候选级全局设置不提交，后端也不会写入喵。
+  if (!isGlobal) {
+    return candidateInput
   }
-  // 喵~防御：新候选没有旧密文可以沿用，已有候选允许留空以让服务端保留加密凭据喵。
-  if (!candidate.id && !apiKey) {
-    throw new Error(t('Candidate {{index}} requires an upstream API Key', { index: index + 1 }))
+  // 喵~防御：全局模型只允许直填凭据，不允许引用用户上游条目；历史引用一律按直填提交，由后端校验凭据是否完整喵。
+  if (candidateInput.source_type === 'custom') {
+    candidateInput.upstream_model_id = null
   }
   return {
-    id: candidate.id,
-    source_type: 'custom',
-    enabled: candidate.enabled,
-    max_retries: maxRetries,
-    timeout_seconds: timeoutSeconds,
-    base_url: baseURL || undefined,
-    api_key: apiKey || undefined,
-    auth_style: candidate.authStyle,
-    real_model_name: realModelName,
-    upstream_model_id: null,
+    ...candidateInput,
+    // 跨权限调用只对内部候选有意义，自定义候选没有分组概念，因此固定提交 false 喵。
+    allow_cross_group_call: candidate.sourceType === 'internal' && candidate.allowCrossGroupCall,
+    mask_fields: candidate.maskFields,
+    // 隐藏模型名的候选不允许被导入：导入方看不到模型名，复制过去也没有意义喵。
+    importable: candidate.importable && !candidate.maskFields.includes('model_name'),
   }
 }
 
 // CandidateStatusDot 为单个候选节点拉取状态并渲染健康圆点喵。
 // 候选状态载荷含富系列，点击圆点打开该候选的性能抽屉喵。
-function CandidateStatusDot({ modelID, candidateID }: { modelID: number; candidateID: number }) {
+function CandidateStatusDot({
+  modelID,
+  candidateID,
+  scope,
+}: {
+  modelID: number
+  candidateID: number
+  scope: VirtualModelScope
+}) {
   const { t } = useTranslation()
   // isDrawerOpen 记录候选性能抽屉的开关喵。
   const [isDrawerOpen, setIsDrawerOpen] = useState(false)
   const statusQuery = useQuery({
-    queryKey: ['virtual-model-candidate-status', modelID, candidateID],
-    queryFn: () => getVirtualModelCandidateStatus(modelID, candidateID),
+    // 查询键带上作用域，个人与全局的同编号候选各自缓存，避免互相读到对方的统计喵。
+    queryKey: ['virtual-model-candidate-status', scope, modelID, candidateID],
+    queryFn: () => getVirtualModelCandidateStatus(modelID, candidateID, scope),
     staleTime: 30 * 1000,
     retry: false,
     // 喵~防御：候选圆点自带错误态展示，失败时不得再弹全局错误弹窗，
@@ -326,28 +377,42 @@ function CandidateStatusDot({ modelID, candidateID }: { modelID: number; candida
 
 // VirtualModelCandidatesEditor 管理候选链顺序；列表默认只显示模型名，点击候选行展开完整参数编辑喵。
 // 内部候选显示 分组/真实模型，自定义候选显示真实模型并带 Custom 标记喵。
+// scope 为 global 时额外展示候选级跨权限、脱敏与导入开关，并改走管理员接口喵。
 export function VirtualModelCandidatesEditor({
   model,
   onSaved,
+  scope = 'personal',
 }: {
   model: VirtualModel
   onSaved: () => void
+  scope?: VirtualModelScope
 }) {
-  // 喵~防御：按模型编号重挂载内部编辑器，让草稿、展开态与规则抽屉随切换同帧重建。
+  // 喵~防御：按作用域与模型编号重挂载内部编辑器，让草稿、展开态与规则抽屉随切换同帧重建。
   // 否则切换那一帧仍用旧模型的候选 id 渲染，会向「新模型编号 + 旧候选编号」的状态接口发请求，
   // 后端按资源不存在返回 404「虚拟模型不存在」，用户看到报错却又能正常切换喵。
-  return <VirtualModelCandidatesEditorBody key={model.id} model={model} onSaved={onSaved} />
+  return (
+    <VirtualModelCandidatesEditorBody
+      key={`${scope}-${model.id}`}
+      model={model}
+      onSaved={onSaved}
+      scope={scope}
+    />
+  )
 }
 
-// VirtualModelCandidatesEditorBody 承载候选链编辑器的主体逻辑，只在模型编号不变时保持内部状态喵。
+// VirtualModelCandidatesEditorBody 承载候选链编辑器的主体逻辑，只在作用域与模型编号不变时保持内部状态喵。
 function VirtualModelCandidatesEditorBody({
   model,
   onSaved,
+  scope,
 }: {
   model: VirtualModel
   onSaved: () => void
+  scope: VirtualModelScope
 }) {
   const { t } = useTranslation()
+  // isGlobal 标记当前是否在管理全局虚拟模型，决定候选级设置与提交接口喵。
+  const isGlobal = scope === 'global'
   const [draftCandidates, setDraftCandidates] = useState<CandidateDraft[]>([])
   const [isSaving, setIsSaving] = useState(false)
   // expandedIndex 记录当前展开完整编辑的候选下标，同一时刻只展开一个喵。
@@ -373,6 +438,10 @@ function VirtualModelCandidatesEditorBody({
     setDraftCandidates((model.candidates ?? []).map(toCandidateDraft))
     // 列表数据刷新后收起展开态，避免展开内容与最新数据错位喵。
     setExpandedIndex(null)
+    // 喵~防御：依赖只取编号与版本是有意为之：候选数组每次列表刷新都会换新引用，
+    // 若把它列为依赖，窗口聚焦触发的重新拉取会清空正在编辑的草稿并收起展开态；
+    // 服务端候选链任何变化都会推进版本号，因此不会漏掉需要重建草稿的时机喵。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model.id, model.version])
 
   // candidateDisplayName 生成候选行紧凑显示的模型名喵。
@@ -412,6 +481,33 @@ function VirtualModelCandidatesEditorBody({
       currentCandidates.map((candidate, candidateIndex) =>
         candidateIndex === index ? { ...candidate, ...patch } : candidate
       )
+    )
+  }
+
+  // toggleMaskField 勾选或取消某个脱敏元素；勾选「模型名」时联动关闭该候选的导入开关喵。
+  // 输入：候选下标、脱敏元素与是否勾选；输出：无，直接更新草稿数组喵。
+  // 边界条件：勾选模型名后导入开关被强制关闭且不可编辑；取消勾选后开关恢复可编辑但保持关闭，由管理员自行开启喵。
+  const toggleMaskField = (index: number, maskField: VirtualModelMaskField, checked: boolean) => {
+    setDraftCandidates((currentCandidates) =>
+      currentCandidates.map((candidate, candidateIndex) => {
+        // 只改动被操作的候选，其余候选保持原样喵。
+        if (candidateIndex !== index) {
+          return candidate
+        }
+        // 勾选时按白名单顺序重建列表，取消时移除该元素，保证提交顺序稳定喵。
+        const nextMaskFields = checked
+          ? VIRTUAL_MODEL_MASK_FIELDS.filter(
+              (field) => field === maskField || candidate.maskFields.includes(field)
+            )
+          : candidate.maskFields.filter((field) => field !== maskField)
+        // 隐藏模型名的候选不允许被导入：导入方看不到模型名，复制过去也无法使用喵。
+        const hidesModelName = nextMaskFields.includes('model_name')
+        return {
+          ...candidate,
+          maskFields: nextMaskFields,
+          importable: hidesModelName ? false : candidate.importable,
+        }
+      })
     )
   }
 
@@ -483,12 +579,16 @@ function VirtualModelCandidatesEditorBody({
     try {
       setIsSaving(true)
       const candidates = draftCandidates.map((candidate, index) =>
-        validateCandidateDraft(candidate, index, t)
+        validateCandidateDraft(candidate, index, t, isGlobal)
       )
-      const response = await replaceVirtualModelCandidates(model.id, {
-        version: model.version,
-        candidates,
-      })
+      const response = await replaceVirtualModelCandidates(
+        model.id,
+        {
+          version: model.version,
+          candidates,
+        },
+        scope
+      )
       if (!response.success) {
         throw new Error(response.message || t('Unable to save candidate chain'))
       }
@@ -519,7 +619,7 @@ function VirtualModelCandidatesEditorBody({
     }
     try {
       setIsSaving(true)
-      const response = await freezeVirtualModelCandidate(model.id, candidate.id, freezeSeconds, model.version)
+      const response = await freezeVirtualModelCandidate(model.id, candidate.id, freezeSeconds, model.version, scope)
       if (!response.success) {
         throw new Error(response.message || t('Unable to freeze candidate'))
       }
@@ -541,7 +641,7 @@ function VirtualModelCandidatesEditorBody({
     if (!candidate?.id) return
     try {
       setIsSaving(true)
-      const response = await unfreezeVirtualModelCandidate(model.id, candidate.id, model.version)
+      const response = await unfreezeVirtualModelCandidate(model.id, candidate.id, model.version, scope)
       if (!response.success) {
         throw new Error(response.message || t('Unable to unfreeze candidate'))
       }
@@ -615,8 +715,8 @@ function VirtualModelCandidatesEditorBody({
               <Badge variant={candidate.sourceType === 'internal' ? 'outline' : 'secondary'}>
                 {candidate.sourceType === 'internal' ? t('Internal') : t('Custom')}
               </Badge>
-              {/* 候选被动变化未读红点：悬停显示后端原因说明喵。 */}
-              {candidate.id !== undefined && unreadByCandidateId.has(candidate.id) && (
+              {/* 候选被动变化未读红点：悬停显示后端原因说明；异常扫描只覆盖个人模型，全局范围不展示喵。 */}
+              {!isGlobal && candidate.id !== undefined && unreadByCandidateId.has(candidate.id) && (
                 <TooltipProvider delay={300}>
                   <Tooltip>
                     <TooltipTrigger
@@ -656,7 +756,7 @@ function VirtualModelCandidatesEditorBody({
               {/* 候选状态点：已有候选展示健康圆点，新增草稿（无 id）不展示喵。 */}
               {candidate.id !== undefined && (
                 <span className='flex items-center px-1'>
-                  <CandidateStatusDot modelID={model.id} candidateID={candidate.id} />
+                  <CandidateStatusDot modelID={model.id} candidateID={candidate.id} scope={scope} />
                 </span>
               )}
               {/* 手动冻结/解冻按钮：未冻结时打开秒数弹窗，已冻结时直接解除喵。 */}
@@ -698,26 +798,29 @@ function VirtualModelCandidatesEditorBody({
                 />
               ) : (
                 <div className='grid gap-3 sm:grid-cols-2'>
-                  <label className='grid gap-1 text-sm font-medium sm:col-span-2'>
-                    {t('Use user upstream model (optional)')}
-                    <select
-                      className='border-input bg-background h-9 rounded-md border px-3 text-sm'
-                      value={candidate.upstreamModelID ?? ''}
-                      disabled={isSaving}
-                      onChange={(event) => {
-                        const selectedID = event.target.value ? Number(event.target.value) : null
-                        updateCandidate(index, { upstreamModelID: selectedID, realModelName: '', baseURL: '', apiKey: '' })
-                      }}
-                    >
-                      <option value=''>{t('Direct fill upstream URL and API Key')}</option>
-                      {upstreamModels.map((upstreamItem) => (
-                        <option key={upstreamItem.id} value={upstreamItem.id}>
-                          user/{upstreamItem.normalized_name} · {upstreamItem.real_model_name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {candidate.upstreamModelID ? (
+                  {/* 引用用户上游模型只属于个人模型；全局模型只允许直填凭据，因此全局范围不展示该选择器喵。 */}
+                  {!isGlobal && (
+                    <label className='grid gap-1 text-sm font-medium sm:col-span-2'>
+                      {t('Use user upstream model (optional)')}
+                      <select
+                        className='border-input bg-background h-9 rounded-md border px-3 text-sm'
+                        value={candidate.upstreamModelID ?? ''}
+                        disabled={isSaving}
+                        onChange={(event) => {
+                          const selectedID = event.target.value ? Number(event.target.value) : null
+                          updateCandidate(index, { upstreamModelID: selectedID, realModelName: '', baseURL: '', apiKey: '' })
+                        }}
+                      >
+                        <option value=''>{t('Direct fill upstream URL and API Key')}</option>
+                        {upstreamModels.map((upstreamItem) => (
+                          <option key={upstreamItem.id} value={upstreamItem.id}>
+                            user/{upstreamItem.normalized_name} · {upstreamItem.real_model_name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {candidate.upstreamModelID && !isGlobal ? (
                     <p className='text-muted-foreground text-xs sm:col-span-2'>
                       {t('Credentials and real model name are resolved from the selected user upstream model.')}
                     </p>
@@ -785,6 +888,16 @@ function VirtualModelCandidatesEditorBody({
                   <Switch checked={candidate.enabled} disabled={isSaving} onCheckedChange={(enabled) => updateCandidate(index, { enabled })} />
                 </label>
               </div>
+
+              {/* 全局模型专属：候选级跨权限调用、脱敏元素与允许导入；隐藏模型名时导入开关联动关闭喵。 */}
+              {isGlobal && (
+                <VirtualModelCandidateGlobalSettings
+                  candidate={candidate}
+                  disabled={isSaving}
+                  onChange={(patch) => updateCandidate(index, patch)}
+                  onToggleMaskField={(maskField, checked) => toggleMaskField(index, maskField, checked)}
+                />
+              )}
             </div>
           )}
         </div>
@@ -813,6 +926,7 @@ function VirtualModelCandidatesEditorBody({
             {rulesCandidateIndex !== null && draftCandidates[rulesCandidateIndex] && draftCandidates[rulesCandidateIndex].id !== undefined && (
               <VirtualModelCandidateFailureRulesEditor
                 model={model}
+                scope={scope}
                 candidateID={draftCandidates[rulesCandidateIndex].id ?? 0}
                 candidateLabel={candidateDisplayName(draftCandidates[rulesCandidateIndex])}
                 rules={selectedCandidateFailureRules}

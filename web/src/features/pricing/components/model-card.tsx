@@ -42,9 +42,16 @@ import {
   resolveGroupPricingModel,
 } from '../lib/model-helpers'
 import { formatPrice, formatRequestPrice } from '../lib/price'
+import { buildVirtualPriceView } from '../lib/virtual-model-price'
+import {
+  getVirtualCandidateCount,
+  isGlobalVirtualModel,
+} from '../lib/virtual-model-square'
 import type { PricingModel, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelPerfBadge, type ModelPerfBadgeData } from './model-perf-badge'
+import { VirtualModelBadge } from './virtual-model-badge'
+import { VirtualPriceEntries } from './virtual-model-price'
 
 export interface ModelCardProps {
   model: PricingModel
@@ -100,6 +107,25 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const cardExamplePrice = getCardExamplePrice(priceModel, dynamicPriceOptions)
   const showTaskFieldLabels =
     getTaskNumberFields(priceModel.billing_usage_schema).length > 1
+  // 全局虚拟模型走专用价格展示：按候选价格时显示实扣范围，独立定价时显示原始金额并注明分组倍率喵。
+  const isVirtualModel = isGlobalVirtualModel(props.model)
+  const virtualPriceView = isVirtualModel
+    ? buildVirtualPriceView(props.model, {
+        tokenUnit,
+        showRechargePrice,
+        priceRate,
+        usdExchangeRate,
+        showCurrencySymbol: true,
+      })
+    : null
+  // 候选数量只在虚拟模型条目上展示，字段缺失或非法时不渲染喵。
+  const virtualCandidateCount = isVirtualModel
+    ? getVirtualCandidateCount(props.model)
+    : null
+  // token 单位角标：虚拟模型只在存在按量条目时展示，其余模型沿用原有判断喵。
+  const showTokenUnitLabel = virtualPriceView
+    ? virtualPriceView.hasTokenEntry
+    : !dynamicSummary?.isTaskUsage && !isUnconfiguredTaskUsage
 
   const primaryGroup = groups[0]
   const bottomTags = [...endpoints.slice(0, 2), ...tags.slice(0, 2)]
@@ -114,7 +140,15 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   }
 
   let priceSummary: ReactNode
-  if (dynamicSummary) {
+  if (virtualPriceView) {
+    priceSummary = (
+      <VirtualPriceEntries
+        view={virtualPriceView}
+        tokenUnit={tokenUnit}
+        variant='inline'
+      />
+    )
+  } else if (dynamicSummary) {
     if (dynamicSummary.isSpecialExpression) {
       priceSummary = (
         <span className='min-w-0'>
@@ -336,17 +370,26 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
               {primaryGroup === 'user-shared' ? t('User Shared') : primaryGroup}
             </span>
           )}
-          <ModelBillingModeBadge model={priceModel} />
+          {isVirtualModel ? (
+            <VirtualModelBadge />
+          ) : (
+            <ModelBillingModeBadge model={priceModel} />
+          )}
         </div>
         <ModelPerfBadge perf={props.perf} className='row-span-2 self-start' />
 
         <div className='flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 sm:gap-x-3 sm:gap-y-1'>
+          {virtualCandidateCount !== null && (
+            <span className='text-muted-foreground/70 text-xs'>
+              {t('{{count}} candidates', { count: virtualCandidateCount })}
+            </span>
+          )}
           {bottomTags.map((item) => (
             <span key={item} className='text-muted-foreground/70 text-xs'>
               {item}
             </span>
           ))}
-          {!dynamicSummary?.isTaskUsage && !isUnconfiguredTaskUsage && (
+          {showTokenUnitLabel && (
             <span className='text-muted-foreground/50 text-xs'>
               {tokenUnitLabel}
             </span>

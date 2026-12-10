@@ -31,7 +31,10 @@ import {
 } from '../lib/dynamic-price'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { formatPrice, formatRequestPrice } from '../lib/price'
+import { buildVirtualPriceView } from '../lib/virtual-model-price'
+import { isGlobalVirtualModel } from '../lib/virtual-model-square'
 import type { PricingModel, TokenUnit } from '../types'
+import { VirtualPriceEntries } from './virtual-model-price'
 
 export type ModelPriceCellOptions = {
   tokenUnit?: TokenUnit
@@ -54,6 +57,17 @@ export function ModelPriceCell(props: {
   const tokenUnit = options.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
   const billingTime = useBillingTime(props.model.billing_expr)
+  // 全局虚拟模型有专用的价格口径：按候选价格时展示实扣范围，独立定价时展示原始金额并注明分组倍率喵。
+  const virtualPriceView = isGlobalVirtualModel(props.model)
+    ? buildVirtualPriceView(props.model, {
+        tokenUnit,
+        showRechargePrice: options.showRechargePrice ?? false,
+        priceRate: options.priceRate ?? 1,
+        usdExchangeRate: options.usdExchangeRate ?? 1,
+        // 表格单元格的金额不带货币符号，币种写在下方单位说明里，与普通模型保持一致喵。
+        showCurrencySymbol: false,
+      })
+    : null
   const dynamic = getDynamicPricingSummary(props.model, {
     ...options,
     now: billingTime === undefined ? undefined : new Date(billingTime),
@@ -69,6 +83,18 @@ export function ModelPriceCell(props: {
     currency: currencyLabel,
     unit: tokenUnitLabel,
   })
+
+  // 虚拟模型价格视图可用时优先渲染；后端没下发虚拟模型价格字段时回落到下面的既有逻辑喵。
+  if (virtualPriceView) {
+    return (
+      <VirtualPriceEntries
+        view={virtualPriceView}
+        tokenUnit={tokenUnit}
+        currencyLabel={currencyLabel}
+        variant='stacked'
+      />
+    )
+  }
 
   if (dynamic) {
     if (dynamic.isSpecialExpression) {

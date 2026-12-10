@@ -18,3 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 export { useFilters } from './use-filters'
 export { usePricingData } from './use-pricing-data'
+export {
+  useGlobalVirtualModelSquareDetail,
+  useImportGlobalVirtualModel,
+} from './use-global-virtual-model-square'

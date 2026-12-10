@@ -18,17 +18,23 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { VChart } from '@visactor/react-vchart'
 import { PieChart as PieChartIcon } from 'lucide-react'
-import { useEffect, useMemo, useState, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { IconBadge } from '@/components/ui/icon-badge'
 import { useThemeCustomization } from '@/context/theme-customization-provider'
 import { useTheme } from '@/context/theme-provider'
+import { VirtualModelDistributionTooltip } from '@/features/dashboard/components/models/virtual-model-distribution-tooltip'
 import {
   DEFAULT_TIME_GRANULARITY,
   MODEL_ANALYTICS_CHART_OPTIONS,
 } from '@/features/dashboard/constants'
 import { processChartData } from '@/features/dashboard/lib'
+import {
+  DEFAULT_VIRTUAL_MODEL_DISTRIBUTION_HOURS,
+  readVirtualModelTooltipModelName,
+  type VirtualModelDistributionTooltipRender,
+} from '@/features/dashboard/lib/virtual-model-distribution'
 import type {
   ModelAnalyticsChartTab,
   QuotaDataItem,
@@ -54,6 +60,8 @@ interface ModelChartsProps {
   loading?: boolean
   timeGranularity?: TimeGranularity
   defaultChartTab?: ModelAnalyticsChartTab
+  // 当前筛选的时间窗口，单位：小时；用于悬停时查询候选分布，缺省按 24 小时处理。
+  windowHours?: number
 }
 
 export function ModelCharts(props: ModelChartsProps) {
@@ -107,7 +115,38 @@ export function ModelCharts(props: ModelChartsProps) {
     [props.data, props.loading, timeGranularity, t, chartRadius]
   )
 
-  const spec = chartData[CHART_SPEC_KEYS[activeTab]]
+  // 悬停提示的追加内容：把「实际命中的候选」渲染进原生 tooltip，原生行保持不变。
+  // 只有 tooltip 内容变化（悬停的图元变了）时图表才会调用它，所以请求天然只在悬停时发出。
+  const distributionTooltipRender =
+    useCallback<VirtualModelDistributionTooltipRender>(
+      (_tooltipElement, _actualTooltip, params) => (
+        <VirtualModelDistributionTooltip
+          modelName={readVirtualModelTooltipModelName(params?.datum, 'Model')}
+          windowHours={
+            props.windowHours ?? DEFAULT_VIRTUAL_MODEL_DISTRIBUTION_HOURS
+          }
+        />
+      ),
+      [props.windowHours]
+    )
+
+  // 基础图表配置由 processChartData 生成；这里只为「调用趋势」折线图追加候选分布渲染。
+  const baseSpec = chartData[CHART_SPEC_KEYS[activeTab]]
+  const spec = useMemo(() => {
+    // 饼图与排行柱状图不在本次范围内，保持原有 tooltip。
+    if (activeTab !== 'trend' || !baseSpec) return baseSpec
+    return {
+      ...baseSpec,
+      tooltip: {
+        ...baseSpec.tooltip,
+        // 保留原生 tooltip 的标题与各行，只在其内部追加候选分布节点。
+        reserveDefaultTooltip: true,
+        // 追加内容的渲染函数；该模型不是全局虚拟模型（接口返回 404）时它不渲染任何节点。
+        tooltipRender: distributionTooltipRender,
+      },
+    }
+  }, [activeTab, baseSpec, distributionTooltipRender])
+
   const specType = typeof spec?.type === 'string' ? spec.type : activeTab
   const chartKey = [
     activeTab,

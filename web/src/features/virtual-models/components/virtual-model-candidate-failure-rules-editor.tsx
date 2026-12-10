@@ -16,8 +16,12 @@ import { HelpHint } from '@/components/help-hint'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 
-import type { VirtualModel, VirtualModelFailureRule } from '../api'
-import { replaceVirtualModelCandidateFailureRules } from '../api'
+import {
+  replaceVirtualModelCandidateFailureRules,
+  type VirtualModel,
+  type VirtualModelFailureRule,
+  type VirtualModelScope,
+} from '../api'
 import {
   MAXIMUM_FAILURE_RULES,
   createFailureRuleDraft,
@@ -37,6 +41,7 @@ const MAXIMUM_HEDGE_FREEZE_SECONDS = 24 * 60 * 60
 // 抽屉顶部同时配置该候选的自动避险（连续失败达阈值即冻结退避），随规则一并保存喵。
 export function VirtualModelCandidateFailureRulesEditor({
   model,
+  scope = 'personal',
   candidateID,
   candidateLabel,
   rules,
@@ -45,6 +50,8 @@ export function VirtualModelCandidateFailureRulesEditor({
   onSaved,
 }: {
   model: VirtualModel
+  // scope 决定保存接口：全局虚拟模型的候选规则走管理员接口喵。
+  scope?: VirtualModelScope
   candidateID: number
   candidateLabel: string
   rules: VirtualModelFailureRule[]
@@ -144,7 +151,7 @@ export function VirtualModelCandidateFailureRulesEditor({
         rules: validatedRules,
         hedge_threshold: hedgeConfig.hedgeThreshold,
         hedge_freeze_seconds: hedgeConfig.hedgeFreezeSeconds,
-      })
+      }, scope)
       // 喵~防御：业务失败响应必须显示后端消息，不能把过期版本伪装成保存成功喵。
       if (!response.success) {
         throw new Error(response.message || t('Unable to save failure rules'))

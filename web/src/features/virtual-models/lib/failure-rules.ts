@@ -209,7 +209,7 @@ export function escapeRegex(text: string): string {
   // 喵~防御：空文本直接返回，避免无意义转义喵。
   if (text === '') return ''
   // 转义正则全部元字符，使普通文本按字面量匹配喵。
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return text.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 // resolveBodyRegex 根据编辑模式生成最终写入的响应体正则喵。

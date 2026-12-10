@@ -99,6 +99,7 @@ import {
   taskPriceLabel,
   taskPricingConditions,
 } from '../lib/task-price-display'
+import { isGlobalVirtualModel } from '../lib/virtual-model-square'
 import type {
   ModelCapability,
   PriceType,
@@ -110,6 +111,8 @@ import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelDetailsApi } from './model-details-api'
 import { ModelDetailsPerformance } from './model-details-performance'
 import { UserSharedStopPanel } from './user-shared-stop-panel'
+import { VirtualModelBadge } from './virtual-model-badge'
+import { GlobalVirtualModelSquareDetail } from './virtual-model-square-detail'
 
 // ----------------------------------------------------------------------------
 // Local UI helpers
@@ -648,7 +651,12 @@ function ModelHeader(props: { model: PricingModel }) {
           <span className='text-muted-foreground'>{model.vendor_name}</span>
         )}
         <span className='text-muted-foreground/30'>·</span>
-        <ModelBillingModeBadge model={model} />
+        {/* 全局虚拟模型没有普通模型的计费方式徽标，固定标记为虚拟模型喵。 */}
+        {isGlobalVirtualModel(model) ? (
+          <VirtualModelBadge />
+        ) : (
+          <ModelBillingModeBadge model={model} />
+        )}
       </div>
       {description && (
         <p className='text-muted-foreground mt-2 text-sm leading-relaxed'>
@@ -1567,6 +1575,22 @@ export interface ModelDetailsContentProps {
 export function ModelDetailsContent(props: ModelDetailsContentProps) {
   const { t } = useTranslation()
   const showRechargePrice = props.showRechargePrice ?? false
+
+  // 全局虚拟模型展示候选详情与导入入口，不走普通模型的定价、性能与 API 页签喵。
+  if (isGlobalVirtualModel(props.model)) {
+    return (
+      <div className='@container/details space-y-4'>
+        <ModelHeader model={props.model} />
+        <GlobalVirtualModelSquareDetail
+          model={props.model}
+          priceRate={props.priceRate}
+          usdExchangeRate={props.usdExchangeRate}
+          tokenUnit={props.tokenUnit}
+          showRechargePrice={showRechargePrice}
+        />
+      </div>
+    )
+  }
 
   const isDynamic =
     props.model.billing_mode === 'tiered_expr' &&

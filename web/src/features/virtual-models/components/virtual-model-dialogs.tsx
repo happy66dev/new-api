@@ -22,17 +22,19 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 
-import type { VirtualModel } from '../api'
-import { deleteVirtualModel } from '../api'
+import { deleteVirtualModel, type VirtualModel, type VirtualModelScope } from '../api'
 
 // VirtualModelDeleteDialog 在永久删除模型及加密凭据前提供显式二次确认喵。
 export function VirtualModelDeleteDialog({
   model,
+  scope = 'personal',
   open,
   onOpenChange,
   onDeleted,
 }: {
   model?: VirtualModel
+  // scope 决定删除接口：全局虚拟模型走管理员接口喵。
+  scope?: VirtualModelScope
   open: boolean
   onOpenChange: (open: boolean) => void
   onDeleted?: (modelID: number) => void
@@ -43,7 +45,7 @@ export function VirtualModelDeleteDialog({
     mutationFn: async () => {
       // 喵~防御：无选中模型时不产生删除请求，避免误删或路径零值错误喵。
       if (!model) throw new Error(t('Select a virtual model first'))
-      const response = await deleteVirtualModel(model.id, { version: model.version })
+      const response = await deleteVirtualModel(model.id, { version: model.version }, scope)
       if (!response.success) throw new Error(response.message || t('Unable to delete virtual model'))
     },
     onSuccess: () => {

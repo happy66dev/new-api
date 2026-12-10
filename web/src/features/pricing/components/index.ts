@@ -29,3 +29,10 @@ export {
   ModelDetailsDrawer,
 } from './model-details'
 export { PricingTable } from './pricing-table'
+export { VirtualModelBadge } from './virtual-model-badge'
+export { VirtualModelCandidateCard } from './virtual-model-candidate-card'
+export { VirtualModelFailureRulesTable } from './virtual-model-failure-rules-table'
+export { VirtualModelImportDialog } from './virtual-model-import-dialog'
+export { VirtualModelImportSkippedList } from './virtual-model-import-skipped-list'
+export { VirtualPriceEntries } from './virtual-model-price'
+export { GlobalVirtualModelSquareDetail } from './virtual-model-square-detail'

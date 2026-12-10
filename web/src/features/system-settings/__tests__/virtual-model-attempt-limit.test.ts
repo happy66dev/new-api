@@ -30,6 +30,8 @@ import {
 } from '../virtual-models/section-registry'
 
 const settings: VirtualModelSettings = {
+  // 用户虚拟模型功能开关默认开启，与后端默认值保持一致喵。
+  UserVirtualModelEnabled: true,
   // 失败重试最低间隔，单位：秒，与后端默认值 1 秒保持一致喵。
   VirtualModelRetryMinIntervalSeconds: 1,
   // 单请求上游尝试上限，单位：次，与后端默认值 32 次保持一致喵。

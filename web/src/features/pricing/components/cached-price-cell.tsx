@@ -27,6 +27,7 @@ import {
 } from '../lib/dynamic-price'
 import { isTokenBasedModel } from '../lib/model-helpers'
 import { formatPrice, stripTrailingZeros } from '../lib/price'
+import { isGlobalVirtualModel } from '../lib/virtual-model-square'
 import type { PricingModel } from '../types'
 import type { ModelPriceCellOptions } from './model-price-cell'
 
@@ -55,6 +56,11 @@ export function CachedPriceCell(props: {
     usdExchangeRate,
     groupRatioMultiplier: getDynamicDisplayGroupRatio(model, selectedGroup),
   })
+
+  // 全局虚拟模型的缓存读取价与缓存写入价都集中在价格列展示，这里不再重复；按候选价格计费时后端也不下发缓存价喵。
+  if (isGlobalVirtualModel(model)) {
+    return <span className='text-muted-foreground/30 text-xs'>—</span>
+  }
 
   if (dynamicSummary) {
     if (dynamicSummary.isSpecialExpression) {

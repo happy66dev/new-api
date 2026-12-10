@@ -15,8 +15,11 @@ import { toast } from 'sonner'
 import { HelpHint } from '@/components/help-hint'
 import { Button } from '@/components/ui/button'
 
-import type { VirtualModel } from '../api'
-import { replaceVirtualModelGlobalFailureRules } from '../api'
+import {
+  replaceVirtualModelGlobalFailureRules,
+  type VirtualModel,
+  type VirtualModelScope,
+} from '../api'
 import {
   MAXIMUM_FAILURE_RULES,
   createFailureRuleDraft,
@@ -30,9 +33,12 @@ import { FailureRuleEditorRow } from './failure-rule-row'
 // 候选未配置自己的失效规则时，运行时按此组规则从上到下首条命中做失败决策喵。
 export function VirtualModelGlobalFailureRulesEditor({
   model,
+  scope = 'personal',
   onSaved,
 }: {
   model: VirtualModel
+  // scope 决定保存接口：全局虚拟模型的兜底规则走管理员接口喵。
+  scope?: VirtualModelScope
   onSaved: () => void
 }) {
   // 读取双语翻译函数，保持控制台文案与现有页面一致喵。
@@ -97,7 +103,7 @@ export function VirtualModelGlobalFailureRulesEditor({
       const response = await replaceVirtualModelGlobalFailureRules(model.id, {
         version: model.version,
         rules: validatedRules,
-      })
+      }, scope)
       // 喵~防御：业务失败响应必须显示后端消息，不能把过期版本伪装成保存成功喵。
       if (!response.success) {
         throw new Error(response.message || t('Unable to save failure rules'))

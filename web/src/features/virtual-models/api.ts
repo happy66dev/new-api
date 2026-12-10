@@ -1,5 +1,36 @@
 import { api } from '@/lib/api'
 
+// VirtualModelScope 标记一次管理请求的作用域：personal 走属主隔离的个人接口，global 走管理员的全局接口喵。
+// 两种作用域在后端共用同一套处理函数，只是基础路径不同；全局路径由后端中间件强制管理员鉴权喵。
+export type VirtualModelScope = 'personal' | 'global'
+
+// VIRTUAL_MODEL_PERSONAL_BASE_PATH 是个人虚拟模型接口的基础路径喵。
+const VIRTUAL_MODEL_PERSONAL_BASE_PATH = '/api/virtual-models'
+// VIRTUAL_MODEL_GLOBAL_BASE_PATH 是管理员全局虚拟模型接口的基础路径喵。
+const VIRTUAL_MODEL_GLOBAL_BASE_PATH = '/api/virtual-models/admin'
+
+// virtualModelBasePath 按作用域返回接口基础路径，避免每个函数各自拼路径产生漂移喵。
+export function virtualModelBasePath(scope: VirtualModelScope = 'personal'): string {
+  // 喵~防御：只有显式的 global 才走管理员路径，其余取值一律按个人处理，避免普通用户请求落到管理员接口喵。
+  return scope === 'global' ? VIRTUAL_MODEL_GLOBAL_BASE_PATH : VIRTUAL_MODEL_PERSONAL_BASE_PATH
+}
+
+// VirtualModelMaskField 是候选级可脱敏的元素，取值与后端白名单完全一致喵。
+export type VirtualModelMaskField =
+  | 'model_name'
+  | 'group'
+  | 'price'
+  | 'status'
+  | 'freeze'
+  | 'failure_count'
+  | 'failure_rules'
+
+// VirtualModelPricingMode 是全局虚拟模型的计费方式：candidate 按命中候选价格，fixed 使用独立定价喵。
+export type VirtualModelPricingMode = 'candidate' | 'fixed'
+
+// VirtualModelStatsLevel 是全局虚拟模型的统计级别：virtual 按虚拟模型本身聚合，candidate 按命中候选聚合喵。
+export type VirtualModelStatsLevel = 'virtual' | 'candidate'
+
 // VirtualModelCandidate 是控制面读取候选链时可安全展示的脱敏响应结构喵。
 export type VirtualModelCandidate = {
   // id 是后端为候选分配的稳定标识，用于冻结和解除冻结操作喵。
@@ -23,6 +54,12 @@ export type VirtualModelCandidate = {
   // frozen_until 当前手动冻结到期时间（Unix 秒），未冻结时缺省，供调用链页面展示已冻结徽章喵。
   frozen_until?: number
   failure_rules?: VirtualModelFailureRule[]
+  // allow_cross_group_call 是候选级跨权限调用开关，仅全局虚拟模型可配置；个人模型恒为 false 喵。
+  allow_cross_group_call?: boolean
+  // mask_fields 是候选级脱敏元素列表，仅全局虚拟模型可配置；后端已按白名单过滤喵。
+  mask_fields?: VirtualModelMaskField[]
+  // importable 标记候选是否允许被导入，仅全局虚拟模型可配置；缺省时按允许处理喵。
+  importable?: boolean
 }
 
 // VirtualModelCandidateAuthStyle 限制自定义上游能使用的认证头协议喵。
@@ -48,6 +85,12 @@ export type VirtualModelCandidateInput = {
   auth_style?: VirtualModelCandidateAuthStyle
   // 引用用户上游模型条目时非空，直填凭据字段可省略喵。
   upstream_model_id?: number | null
+  // allow_cross_group_call 开启后调用者没有该候选分组权限也能调用并计价；仅全局虚拟模型提交该字段喵。
+  allow_cross_group_call?: boolean
+  // mask_fields 是要隐藏的候选元素；仅全局虚拟模型提交该字段，个人模型提交会被后端忽略喵。
+  mask_fields?: VirtualModelMaskField[]
+  // importable 标记候选是否允许被导入；仅全局虚拟模型提交该字段，省略表示保持候选既有值喵。
+  importable?: boolean
 }
 
 // VirtualModelCandidatesReplaceInput 将候选链与读取时模型版本作为同一个原子写入请求发送喵。
@@ -63,6 +106,8 @@ export type VirtualModelBindingsInput = {
 
 export type VirtualModel = {
   id: number
+  // owner_user_id 是属主编号；零表示系统级全局虚拟模型，个人模型为登录用户编号喵。
+  owner_user_id?: number
   normalized_name: string
   display_name: string
   enabled: boolean
@@ -73,11 +118,62 @@ export type VirtualModel = {
   fake_stream_enabled: boolean
   stream_cut_action: 'retry' | 'next' | 'freeze' | 'passthrough' | ''
   stream_cut_retries: number
+  // description 是模型广场卡片与详情展示的简介，仅全局虚拟模型使用喵。
+  description?: string
+  // icon 是模型广场卡片的图标键名，仅全局虚拟模型使用喵。
+  icon?: string
+  // alias 是展示与统计别名，未设置时回退为 virtual/<名字>，仅全局虚拟模型使用喵。
+  alias?: string
+  // square_visible 控制该模型是否出现在模型广场，仅全局虚拟模型使用喵。
+  square_visible?: boolean
+  // square_groups 是注册地分组的 JSON 数组文本（后端实体按文本列存储），读取后需解析成列表喵。
+  square_groups?: string
+  // pricing_mode 决定计费方式，空值等价于 candidate（兼容历史数据）喵。
+  pricing_mode?: VirtualModelPricingMode | ''
+  // input_price 独立定价的输入价，单位：美元/百万 token，零表示未配置喵。
+  input_price?: number
+  // output_price 独立定价的输出价，单位：美元/百万 token，零表示未配置喵。
+  output_price?: number
+  // cache_read_price 独立定价的缓存读取价，单位：美元/百万 token，零表示未单独配置喵。
+  cache_read_price?: number
+  // cache_write_price 独立定价的缓存写入价，单位：美元/百万 token，零表示未单独配置喵。
+  cache_write_price?: number
+  // per_call_price 独立定价的按次单价，单位：美元/次，零表示未配置按次计费喵。
+  per_call_price?: number
+  // importable 控制普通用户能否从模型广场导入该模型，仅全局虚拟模型使用喵。
+  importable?: boolean
+  // stats_level 决定统计口径，空值等价于 virtual（兼容历史数据）喵。
+  stats_level?: VirtualModelStatsLevel | ''
   version: number
   candidates?: VirtualModelCandidate[]
   binding_token_ids?: number[]
   // global_failure_rules 是模型级全局兜底失败规则，候选未配置规则时运行时按其决策喵。
   global_failure_rules?: VirtualModelFailureRule[]
+}
+
+// GlobalVirtualModelInput 是管理员创建或更新全局虚拟模型时提交的完整载荷喵。
+// 它在个人模型字段之上追加广场展示、注册地分组、计费方式与统计级别；金额单位均为美元喵。
+export type GlobalVirtualModelInput = VirtualModelInput & {
+  description: string
+  icon: string
+  alias: string
+  square_visible: boolean
+  // square_groups 是注册地分组名列表，提交时是数组，后端校验每个分组必须是站点现存的真实分组喵。
+  square_groups: string[]
+  pricing_mode: VirtualModelPricingMode
+  input_price: number
+  output_price: number
+  cache_read_price: number
+  cache_write_price: number
+  per_call_price: number
+  importable: boolean
+  stats_level: VirtualModelStatsLevel
+}
+
+// GlobalVirtualModelCloneInput 是管理员克隆全局虚拟模型时提交的载荷；展示名称留空时沿用源模型喵。
+export type GlobalVirtualModelCloneInput = {
+  normalized_name: string
+  display_name?: string
 }
 
 export type VirtualModelInput = {
@@ -189,31 +285,45 @@ export type VirtualModelApiResponse<T> = {
   data?: T
 }
 
+// getVirtualModels 读取当前登录用户自己的虚拟模型列表喵。
+// 喵~防御：本函数保持零参数签名，因为它被其他模块直接当作 queryFn 传入，新增参数会被查询上下文误当作用域喵。
 export async function getVirtualModels(): Promise<VirtualModelApiResponse<VirtualModel[]>> {
-  const response = await api.get('/api/virtual-models')
+  const response = await api.get(virtualModelBasePath('personal'))
   return response.data
 }
 
+// getGlobalVirtualModels 读取管理员视角的全部全局虚拟模型，仅管理员接口可用喵。
+export async function getGlobalVirtualModels(): Promise<VirtualModelApiResponse<VirtualModel[]>> {
+  const response = await api.get(virtualModelBasePath('global'))
+  return response.data
+}
+
+// createVirtualModel 创建模型；scope 为 global 时走管理员接口，由后端强制属主为系统级喵。
 export async function createVirtualModel(
-  input: VirtualModelInput
+  input: VirtualModelInput,
+  scope: VirtualModelScope = 'personal'
 ): Promise<VirtualModelApiResponse<VirtualModel>> {
-  const response = await api.post('/api/virtual-models', input)
+  const response = await api.post(virtualModelBasePath(scope), input)
   return response.data
 }
 
+// updateVirtualModel 更新模型主配置；全局模型必须携带读取时的版本号做乐观并发控制喵。
 export async function updateVirtualModel(
   id: number,
-  input: VirtualModelInput
+  input: VirtualModelInput,
+  scope: VirtualModelScope = 'personal'
 ): Promise<VirtualModelApiResponse<VirtualModel>> {
-  const response = await api.put(`/api/virtual-models/${id}`, input)
+  const response = await api.put(`${virtualModelBasePath(scope)}/${id}`, input)
   return response.data
 }
 
+// replaceVirtualModelCandidates 原子替换候选链；全局模型的候选级设置随同一请求提交喵。
 export async function replaceVirtualModelCandidates(
   id: number,
-  input: VirtualModelCandidatesReplaceInput
+  input: VirtualModelCandidatesReplaceInput,
+  scope: VirtualModelScope = 'personal'
 ): Promise<VirtualModelApiResponse<VirtualModel>> {
-  const response = await api.put(`/api/virtual-models/${id}/candidates`, input)
+  const response = await api.put(`${virtualModelBasePath(scope)}/${id}/candidates`, input)
   return response.data
 }
 
@@ -257,10 +367,11 @@ export type VirtualModelFailureRulesReplaceInput = {
 export async function replaceVirtualModelCandidateFailureRules(
   modelID: number,
   candidateID: number,
-  input: VirtualModelFailureRulesReplaceInput
+  input: VirtualModelFailureRulesReplaceInput,
+  scope: VirtualModelScope = 'personal'
 ): Promise<VirtualModelApiResponse<VirtualModel>> {
   const response = await api.put(
-    `/api/virtual-models/${modelID}/candidates/${candidateID}/failure-rules`,
+    `${virtualModelBasePath(scope)}/${modelID}/candidates/${candidateID}/failure-rules`,
     input
   )
   return response.data
@@ -269,9 +380,10 @@ export async function replaceVirtualModelCandidateFailureRules(
 // replaceVirtualModelGlobalFailureRules 原子替换模型级全局兜底失败规则喵。
 export async function replaceVirtualModelGlobalFailureRules(
   modelID: number,
-  input: VirtualModelFailureRulesReplaceInput
+  input: VirtualModelFailureRulesReplaceInput,
+  scope: VirtualModelScope = 'personal'
 ): Promise<VirtualModelApiResponse<VirtualModel>> {
-  const response = await api.put(`/api/virtual-models/${modelID}/failure-rules`, input)
+  const response = await api.put(`${virtualModelBasePath(scope)}/${modelID}/failure-rules`, input)
   return response.data
 }
 
@@ -283,11 +395,23 @@ export async function replaceVirtualModelBindings(
   return response.data
 }
 
+// deleteVirtualModel 删除模型及其全部关联数据；全局模型同样必须携带读取时的版本号喵。
 export async function deleteVirtualModel(
   id: number,
-  input: VirtualModelVersionedDeleteInput
+  input: VirtualModelVersionedDeleteInput,
+  scope: VirtualModelScope = 'personal'
 ): Promise<VirtualModelApiResponse<{ id: number }>> {
-  const response = await api.delete(`/api/virtual-models/${id}`, { data: input })
+  const response = await api.delete(`${virtualModelBasePath(scope)}/${id}`, { data: input })
+  return response.data
+}
+
+// cloneGlobalVirtualModel 克隆一个全局虚拟模型，连同候选、凭据与失败规则一起复制喵。
+// 克隆体默认不在模型广场显示，重名时后端返回 409 与 virtual_model_name_conflict 错误码喵。
+export async function cloneGlobalVirtualModel(
+  id: number,
+  input: GlobalVirtualModelCloneInput
+): Promise<VirtualModelApiResponse<VirtualModel>> {
+  const response = await api.post(`${virtualModelBasePath('global')}/${id}/clone`, input)
   return response.data
 }
 
@@ -297,9 +421,10 @@ export async function deleteVirtualModel(
 // 这里的 skipErrorHandler 只跳过 401 会话跳转逻辑，不能阻止 404 弹窗喵。
 // disableDuplicate 关闭 GET 在途去重，让概览「刷新」按钮与轮询都能真正命中后端拿最新值喵。
 export async function getVirtualModelStatus(
-  id: number
+  id: number,
+  scope: VirtualModelScope = 'personal'
 ): Promise<VirtualModelApiResponse<VirtualModelStatus>> {
-  const response = await api.get(`/api/virtual-models/${id}/status`, {
+  const response = await api.get(`${virtualModelBasePath(scope)}/${id}/status`, {
     skipErrorHandler: true,
     disableDuplicate: true,
   })
@@ -311,10 +436,11 @@ export async function getVirtualModelStatus(
 // disableDuplicate 保证打开候选性能抽屉时总能拉到最新样本喵。
 export async function getVirtualModelCandidateStatus(
   modelID: number,
-  candidateID: number
+  candidateID: number,
+  scope: VirtualModelScope = 'personal'
 ): Promise<VirtualModelApiResponse<VirtualModelCandidateStatus>> {
   const response = await api.get(
-    `/api/virtual-models/${modelID}/candidates/${candidateID}/status`,
+    `${virtualModelBasePath(scope)}/${modelID}/candidates/${candidateID}/status`,
     { skipErrorHandler: true, disableDuplicate: true }
   )
   return response.data
@@ -324,10 +450,11 @@ export async function freezeVirtualModelCandidate(
   modelID: number,
   candidateID: number,
   freezeSeconds: number,
-  version: number
+  version: number,
+  scope: VirtualModelScope = 'personal'
 ): Promise<VirtualModelApiResponse<{ candidate_id: number; expires_at: number; version: number }>> {
   const response = await api.post(
-    `/api/virtual-models/${modelID}/candidates/${candidateID}/freeze`,
+    `${virtualModelBasePath(scope)}/${modelID}/candidates/${candidateID}/freeze`,
     // 以自定义秒数冻结，由后端换算到期时间戳喵。
     { freeze_seconds: freezeSeconds, version }
   )
@@ -337,10 +464,11 @@ export async function freezeVirtualModelCandidate(
 export async function unfreezeVirtualModelCandidate(
   modelID: number,
   candidateID: number,
-  version: number
+  version: number,
+  scope: VirtualModelScope = 'personal'
 ): Promise<VirtualModelApiResponse<{ candidate_id: number; version: number }>> {
   const response = await api.delete(
-    `/api/virtual-models/${modelID}/candidates/${candidateID}/freeze`,
+    `${virtualModelBasePath(scope)}/${modelID}/candidates/${candidateID}/freeze`,
     { data: { version } }
   )
   return response.data

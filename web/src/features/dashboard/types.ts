@@ -272,3 +272,37 @@ export interface FAQItem {
   question: string
   answer: string
 }
+
+// ============================================================================
+// Virtual Model Distribution Types
+// ============================================================================
+
+// 单个候选在统计窗口内的命中分布，供排行榜与看板的悬停提示使用。
+export interface VirtualModelDistributionCandidate {
+  // 候选在链上的序号，从 1 起。
+  order: number
+  // 候选显示名；模型名被脱敏时由后端下发「候选 N」占位名。
+  label: string
+  // 窗口内请求数，单位：次。
+  request_count: number
+  // 窗口内成功率，取值 0~1。
+  success_rate: number
+  // 平均延迟，单位：毫秒。
+  avg_latency_ms: number
+  // 模型名是否被脱敏。
+  masked: boolean
+}
+
+// 全局虚拟模型按自身聚合时的候选命中分布。
+export interface VirtualModelDistribution {
+  // 统计聚合使用的模型名（别名或 virtual/<名字>）。
+  model_name: string
+  // 全局虚拟模型编号。
+  virtual_model_id: number
+  // 统计级别：virtual 按虚拟模型本身，candidate 按命中候选。
+  stats_level: string
+  // 统计窗口，单位：小时。
+  hours: number
+  // 各候选的命中分布，按链上顺序排列。
+  candidates: VirtualModelDistributionCandidate[]
+}

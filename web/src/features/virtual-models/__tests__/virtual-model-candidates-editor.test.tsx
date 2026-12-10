@@ -7,7 +7,7 @@
  License, or (at your option) any later version.
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -22,8 +22,12 @@ vi.mock('@/lib/use-chart-theme', () => ({
 }))
 
 // 模拟 api.get 让上游模型列表与候选状态请求在测试里可控喵。
-const apiClient = api as unknown as { get: (...args: unknown[]) => Promise<unknown> }
+const apiClient = api as unknown as {
+  get: (...args: unknown[]) => Promise<unknown>
+  put: (url: string, payload: unknown) => Promise<unknown>
+}
 const originalGet = apiClient.get
+const originalPut = apiClient.put
 
 // upstreamModelsFixture 提供引用上游候选展示地址所需的条目数据喵。
 const upstreamModelsFixture = [
@@ -56,7 +60,7 @@ const candidateStatusFixture = {
   },
 }
 
-// mockApiGet 按请求路径分发夹具：上游模型列表、候选状态与其余空成功载荷喵。
+// mockApiGet 按请求路径分发夹具：上游模型列表、分组模型列表、候选状态与其余空成功载荷喵。
 function mockApiGet() {
   apiClient.get = vi.fn((...args: unknown[]) => {
     // 喵~防御：请求参数缺失时按空路径处理，避免读取 undefined 报错喵。
@@ -64,6 +68,12 @@ function mockApiGet() {
     if (url === '/api/upstream-models') {
       return Promise.resolve({
         data: { success: true, data: upstreamModelsFixture },
+      })
+    }
+    // 分组可用模型必须包含候选已选的真实模型，否则编辑器会按分组切换规则把模型名清空喵。
+    if (url === '/api/user/models') {
+      return Promise.resolve({
+        data: { success: true, data: ['gpt-4o-mini'] },
       })
     }
     if (url.includes('/candidates/') && url.endsWith('/status')) {
@@ -92,21 +102,22 @@ function makeModel(candidates: VirtualModel['candidates']): VirtualModel {
 }
 
 // renderEditor 用真实 QueryClient 包装调用链编辑器，避免 useQuery 缺少上下文喵。
-function renderEditor(model: VirtualModel) {
+function renderEditor(model: VirtualModel, scope: 'personal' | 'global' = 'personal') {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   render(
     <QueryClientProvider client={queryClient}>
-      <VirtualModelCandidatesEditor model={model} onSaved={() => undefined} />
+      <VirtualModelCandidatesEditor model={model} scope={scope} onSaved={() => undefined} />
     </QueryClientProvider>
   )
   return queryClient
 }
 
 afterEach(() => {
-  // 恢复 api.get 原始实现，避免用例间互相污染喵。
+  // 恢复 api.get 与 api.put 原始实现，避免用例间互相污染喵。
   apiClient.get = originalGet
+  apiClient.put = originalPut
 })
 
 // makeModelWithIdentity 构造带自定义编号的虚拟模型夹具，供切换模型用例断言请求路径喵。
@@ -255,5 +266,194 @@ describe('VirtualModelCandidatesEditor call chain rows', () => {
     expect(requestedUrls).toContain(
       '/api/virtual-models/22/candidates/202/status'
     )
+  })
+})
+
+// internalCandidate 构造一个可编辑的内部候选夹具，供全局范围用例复用喵。
+function internalCandidate(overrides: Partial<NonNullable<VirtualModel['candidates']>[number]> = {}) {
+  return {
+    id: 41,
+    stable_order: 0,
+    source_type: 'internal' as const,
+    enabled: true,
+    max_retries: 0,
+    timeout_seconds: 60,
+    group_name: 'default',
+    real_model_name: 'gpt-4o-mini',
+    ...overrides,
+  }
+}
+
+// expandCandidateRow 展开指定候选行的完整参数编辑区喵。
+function expandCandidateRow() {
+  fireEvent.click(screen.getByRole('button', { name: /default\/gpt-4o-mini/ }))
+}
+
+// mockSaveRequest 替换保存接口并返回请求 mock，便于断言路径与载荷喵。
+function mockSaveRequest() {
+  // 显式声明请求参数类型，让 mock.calls 的元素可以按下标安全读取喵。
+  const saveRequest = vi.fn(async (_url: string, _payload: unknown) => ({
+    data: { success: true, data: { id: 21, version: 4 } },
+  }))
+  apiClient.put = saveRequest
+  return saveRequest
+}
+
+describe('VirtualModelCandidatesEditor global candidate settings', () => {
+  test('personal scope does not show the global candidate settings', async () => {
+    mockApiGet()
+    renderEditor(makeModel([internalCandidate()]))
+    expandCandidateRow()
+    expect(await screen.findByText('Timeout seconds')).toBeInTheDocument()
+    expect(screen.queryByText('Global candidate settings')).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: 'Allow import' })).not.toBeInTheDocument()
+  })
+
+  test('global scope shows cross-group, mask, and import controls for an internal candidate', async () => {
+    mockApiGet()
+    renderEditor(makeModel([internalCandidate()]), 'global')
+    expandCandidateRow()
+    expect(await screen.findByText('Global candidate settings')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Allow cross-group calls' })).toBeInTheDocument()
+    expect(screen.getByText('Masked fields')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Allow import' })).toBeInTheDocument()
+    // 脱敏元素共七项，与后端白名单一一对应喵。
+    expect(screen.getAllByRole('checkbox')).toHaveLength(7)
+  })
+
+  test('hiding the model name turns off and disables the import switch', async () => {
+    mockApiGet()
+    renderEditor(makeModel([internalCandidate()]), 'global')
+    expandCandidateRow()
+    const importSwitch = await screen.findByRole('switch', { name: 'Allow import' })
+    expect(importSwitch).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Model name' }))
+    // 联动：隐藏模型名后导入开关立刻关闭且不可再编辑，并给出原因说明喵。
+    expect(importSwitch).toHaveAttribute('aria-checked', 'false')
+    expect(importSwitch).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByText('Import is turned off while the model name is hidden.')).toBeInTheDocument()
+  })
+
+  test('unchecking the model name re-enables the import switch but keeps it off', async () => {
+    mockApiGet()
+    renderEditor(makeModel([internalCandidate()]), 'global')
+    expandCandidateRow()
+    const importSwitch = await screen.findByRole('switch', { name: 'Allow import' })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Model name' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Model name' }))
+    // 取消隐藏后开关恢复可编辑，但不会自动重新打开，避免违背管理员的显式选择喵。
+    expect(importSwitch).not.toHaveAttribute('aria-disabled', 'true')
+    expect(importSwitch).toHaveAttribute('aria-checked', 'false')
+  })
+
+  test('a stored candidate that hides the model name is shown as not importable', async () => {
+    mockApiGet()
+    renderEditor(
+      makeModel([internalCandidate({ mask_fields: ['model_name'], importable: true })]),
+      'global'
+    )
+    expandCandidateRow()
+    const importSwitch = await screen.findByRole('switch', { name: 'Allow import' })
+    expect(importSwitch).toHaveAttribute('aria-checked', 'false')
+    expect(importSwitch).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  test('saving a global candidate chain sends candidate-level settings to the admin endpoint', async () => {
+    mockApiGet()
+    renderEditor(makeModel([internalCandidate()]), 'global')
+    const saveRequest = mockSaveRequest()
+    expandCandidateRow()
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Model name' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Price' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save candidate chain' }))
+    await waitFor(() => expect(saveRequest).toHaveBeenCalledTimes(1))
+    expect(saveRequest.mock.calls[0][0]).toBe('/api/virtual-models/admin/21/candidates')
+    expect(saveRequest.mock.calls[0][1]).toEqual({
+      version: 3,
+      candidates: [
+        {
+          id: 41,
+          source_type: 'internal',
+          enabled: true,
+          max_retries: 0,
+          timeout_seconds: 60,
+          group_name: 'default',
+          real_model_name: 'gpt-4o-mini',
+          allow_cross_group_call: false,
+          mask_fields: ['model_name', 'price'],
+          importable: false,
+        },
+      ],
+    })
+  })
+
+  test('saving a personal candidate chain omits candidate-level settings', async () => {
+    mockApiGet()
+    renderEditor(makeModel([internalCandidate()]))
+    const saveRequest = mockSaveRequest()
+    expandCandidateRow()
+    fireEvent.click(await screen.findByRole('button', { name: 'Save candidate chain' }))
+    await waitFor(() => expect(saveRequest).toHaveBeenCalledTimes(1))
+    expect(saveRequest.mock.calls[0][0]).toBe('/api/virtual-models/21/candidates')
+    expect(saveRequest.mock.calls[0][1]).toEqual({
+      version: 3,
+      candidates: [
+        {
+          id: 41,
+          source_type: 'internal',
+          enabled: true,
+          max_retries: 0,
+          timeout_seconds: 60,
+          group_name: 'default',
+          real_model_name: 'gpt-4o-mini',
+        },
+      ],
+    })
+  })
+
+  test('enabling cross-group calls sends the flag for internal candidates', async () => {
+    mockApiGet()
+    renderEditor(makeModel([internalCandidate()]), 'global')
+    const saveRequest = mockSaveRequest()
+    expandCandidateRow()
+    fireEvent.click(await screen.findByRole('switch', { name: 'Allow cross-group calls' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save candidate chain' }))
+    await waitFor(() => expect(saveRequest).toHaveBeenCalledTimes(1))
+    const savedCandidates = (saveRequest.mock.calls[0][1] as { candidates: Record<string, unknown>[] }).candidates
+    expect(savedCandidates[0].allow_cross_group_call).toBe(true)
+    expect(savedCandidates[0].importable).toBe(true)
+  })
+
+  test('global custom candidates only allow direct credentials and never send cross-group calls', async () => {
+    mockApiGet()
+    renderEditor(
+      makeModel([
+        {
+          id: 42,
+          stable_order: 0,
+          source_type: 'custom',
+          enabled: true,
+          max_retries: 0,
+          timeout_seconds: 60,
+          real_model_name: 'direct-model',
+          base_url: 'https://direct.example.com',
+          auth_style: 'bearer',
+          upstream_model_id: null,
+        },
+      ]),
+      'global'
+    )
+    const saveRequest = mockSaveRequest()
+    // 自定义候选行按真实模型名展示，因此用模型名定位展开按钮喵。
+    fireEvent.click(screen.getByRole('button', { name: /direct-model/ }))
+    expect(await screen.findByText('Upstream URL')).toBeInTheDocument()
+    // 全局模型不允许引用用户上游条目，也不展示只对内部候选有意义的跨权限开关喵。
+    expect(screen.queryByText('Use user upstream model (optional)')).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: 'Allow cross-group calls' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Save candidate chain' }))
+    await waitFor(() => expect(saveRequest).toHaveBeenCalledTimes(1))
+    const savedCandidates = (saveRequest.mock.calls[0][1] as { candidates: Record<string, unknown>[] }).candidates
+    expect(savedCandidates[0].allow_cross_group_call).toBe(false)
+    expect(savedCandidates[0].upstream_model_id).toBeNull()
   })
 })
