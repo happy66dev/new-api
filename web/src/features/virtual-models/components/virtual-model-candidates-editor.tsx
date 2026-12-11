@@ -52,6 +52,13 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import {
   Tooltip,
@@ -80,8 +87,12 @@ import {
 } from '../api'
 import { useVirtualModelAnomalies } from '../hooks/use-virtual-model-anomalies'
 import {
+  VIRTUAL_MODEL_CANDIDATE_REASONING_EFFORTS,
   VIRTUAL_MODEL_MASK_FIELDS,
   parseVirtualModelMaskFields,
+  parseVirtualModelReasoningEffort,
+  virtualModelReasoningEffortLabelKeys,
+  type VirtualModelCandidateReasoningEffort,
 } from '../lib/global-virtual-model'
 import { VirtualModelCandidateFailureRulesEditor } from './virtual-model-candidate-failure-rules-editor'
 import { VirtualModelCandidateGlobalSettings } from './virtual-model-candidate-global-settings'
@@ -110,6 +121,8 @@ type CandidateDraft = {
   maskFields: VirtualModelMaskField[]
   // importable 候选是否允许被导入，仅全局虚拟模型可编辑喵。
   importable: boolean
+  // reasoningEffort 候选命中后覆盖请求的推理强度，空串表示不覆盖喵。
+  reasoningEffort: VirtualModelCandidateReasoningEffort
 }
 
 // DEFAULT_TIMEOUT_SECONDS 是新候选在未改动时的保守单次超时秒数喵。
@@ -123,6 +136,15 @@ const FREEZE_SECOND_PRESETS: { labelKey: string; seconds: number }[] = [
   { labelKey: '10 minutes', seconds: 600 },
   { labelKey: '1 hour', seconds: 3600 },
   { labelKey: '24 hours', seconds: 86400 },
+]
+
+// REASONING_EFFORT_PRESETS 是候选推理强度的快捷预设，覆盖最常见的四档选择喵。
+// labelKey 是英文 i18n 键，value 为空串的预设表示恢复「不覆盖」喵。
+const REASONING_EFFORT_PRESETS: { labelKey: string; value: VirtualModelCandidateReasoningEffort }[] = [
+  { labelKey: 'Do not override', value: '' },
+  { labelKey: 'Low', value: 'low' },
+  { labelKey: 'Medium', value: 'medium' },
+  { labelKey: 'High', value: 'high' },
 ]
 
 // toCandidateDraft 把脱敏响应映射到可编辑草稿，绝不从响应读取 API Key 喵。
@@ -147,6 +169,8 @@ function toCandidateDraft(candidate: VirtualModelCandidate): CandidateDraft {
     allowCrossGroupCall: candidate.allow_cross_group_call ?? false,
     maskFields: parseVirtualModelMaskFields(candidate.mask_fields),
     importable: candidate.importable ?? true,
+    // 已有候选的推理强度原样回填；未知等级由解析函数回退为不覆盖喵。
+    reasoningEffort: parseVirtualModelReasoningEffort(candidate.reasoning_effort),
   }
 }
 
@@ -169,6 +193,8 @@ function createCandidateDraft(sourceType: 'internal' | 'custom'): CandidateDraft
     allowCrossGroupCall: false,
     maskFields: [],
     importable: true,
+    // 新候选默认不覆盖推理强度，保持请求原本的推理配置喵。
+    reasoningEffort: '',
   }
 }
 
@@ -258,6 +284,8 @@ function validateCandidateDraft(
       timeout_seconds: timeoutSeconds,
       group_name: groupName,
       real_model_name: realModelName,
+      // 候选保存是整体替换，推理强度必须每次提交：空串即「不覆盖」喵。
+      reasoning_effort: candidate.reasoningEffort,
     }
   } else {
     const baseURL = candidate.baseURL.trim()
@@ -271,6 +299,8 @@ function validateCandidateDraft(
         max_retries: maxRetries,
         timeout_seconds: timeoutSeconds,
         upstream_model_id: candidate.upstreamModelID,
+        // 引用上游条目的候选同样要带上推理强度，避免整体替换时被清空喵。
+        reasoning_effort: candidate.reasoningEffort,
       }
     } else {
       // 喵~防御：新自定义候选需要 URL，已保存候选可不回传脱敏摘要以保留服务端加密地址喵。
@@ -292,6 +322,8 @@ function validateCandidateDraft(
         auth_style: candidate.authStyle,
         real_model_name: realModelName,
         upstream_model_id: null,
+        // 直填凭据的自定义候选也要带上推理强度，空串表示不覆盖喵。
+        reasoning_effort: candidate.reasoningEffort,
       }
     }
   }
@@ -443,6 +475,18 @@ function VirtualModelCandidatesEditorBody({
     // 服务端候选链任何变化都会推进版本号，因此不会漏掉需要重建草稿的时机喵。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model.id, model.version])
+
+  // reasoningEffortItems 是推理强度下拉的取值到文案映射，供 SelectValue 显示当前等级喵。
+  // 依赖 t 是因为切换语言后需要重新生成已翻译的文案喵。
+  const reasoningEffortItems = useMemo(() => {
+    // items 以取值作为键，空串代表「不覆盖」喵。
+    const items: Record<string, string> = { '': t('Do not override') }
+    for (const reasoningEffort of VIRTUAL_MODEL_CANDIDATE_REASONING_EFFORTS) {
+      // 逐个写入已翻译的等级文案，顺序与界面展示顺序一致喵。
+      items[reasoningEffort] = t(virtualModelReasoningEffortLabelKeys[reasoningEffort])
+    }
+    return items
+  }, [t])
 
   // candidateDisplayName 生成候选行紧凑显示的模型名喵。
   const candidateDisplayName = (candidate: CandidateDraft) => {
@@ -887,6 +931,71 @@ function VirtualModelCandidatesEditorBody({
                   <span>{t('Enabled')}</span>
                   <Switch checked={candidate.enabled} disabled={isSaving} onCheckedChange={(enabled) => updateCandidate(index, { enabled })} />
                 </label>
+              </div>
+
+              {/* 推理强度：候选命中后覆盖请求的推理强度；个人与全局作用域、内部与自定义候选都展示喵。 */}
+              <div className='grid gap-2 rounded-md border border-dashed p-3'>
+                <div className='flex flex-wrap items-center justify-between gap-2'>
+                  <span className='flex items-center gap-1 text-sm font-medium'>
+                    {t('Reasoning effort')}
+                    <HelpHint hint={t('Overrides the reasoning effort of a request when this candidate is used.')}>
+                      <p>{t('When this candidate serves a request, its reasoning effort replaces the value sent by the client. Leave it at Do not override to keep the client value. If the request explicitly turns thinking off, that choice is respected and no override is applied.')}</p>
+                    </HelpHint>
+                  </span>
+                  {/* 推理强度下拉：空串表示不覆盖，其余为六个等级喵。 */}
+                  {/* 喵~防御：不给 SelectValue 传子节点——Base UI 会用子节点接管触发器文本，导致选择后仍显示旧值喵。 */}
+                  <Select
+                    value={candidate.reasoningEffort}
+                    // items 提供取值到展示文案的映射，SelectValue 才能显示当前等级的中性文案喵。
+                    items={reasoningEffortItems}
+                    disabled={isSaving}
+                    onValueChange={(value) =>
+                      updateCandidate(index, {
+                        // 喵~防御：只接受白名单内的等级，未知取值按不覆盖处理，避免把脏值提交给后端喵。
+                        reasoningEffort: parseVirtualModelReasoningEffort(value),
+                      })
+                    }
+                  >
+                    <SelectTrigger
+                      className='w-40'
+                      // 喵~防御：help-hint 的帮助按钮也叫 Reasoning effort，这里给下拉一个更具体的无障碍名称，避免读屏与测试按名称定位时撞车喵。
+                      aria-label={t('Reasoning effort override')}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value=''>{t('Do not override')}</SelectItem>
+                      {VIRTUAL_MODEL_CANDIDATE_REASONING_EFFORTS.map((reasoningEffort) => (
+                        <SelectItem key={reasoningEffort} value={reasoningEffort}>
+                          {t(virtualModelReasoningEffortLabelKeys[reasoningEffort])}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                {/* 预设强度快速填入：点击即填入对应等级，当前值等于某个预设时该预设呈选中态喵。 */}
+                <span className='flex flex-wrap items-center gap-1'>
+                  <span className='text-muted-foreground text-xs'>{t('Quick presets')}</span>
+                  {REASONING_EFFORT_PRESETS.map((preset) => {
+                    // active 标记当前推理强度是否正好等于该预设，用于高亮选中态喵。
+                    const active = candidate.reasoningEffort === preset.value
+                    return (
+                      <button
+                        type='button'
+                        key={preset.labelKey}
+                        disabled={isSaving}
+                        aria-pressed={active}
+                        className={cn(
+                          'rounded-full border px-2 py-0.5 text-xs transition-colors',
+                          active ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted'
+                        )}
+                        onClick={() => updateCandidate(index, { reasoningEffort: preset.value })}
+                      >
+                        {t(preset.labelKey)}
+                      </button>
+                    )
+                  })}
+                </span>
               </div>
 
               {/* 全局模型专属：候选级跨权限调用、脱敏元素与允许导入；隐藏模型名时导入开关联动关闭喵。 */}

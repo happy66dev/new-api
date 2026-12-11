@@ -317,8 +317,8 @@ describe('VirtualModelCandidatesEditor global candidate settings', () => {
     expect(screen.getByRole('switch', { name: 'Allow cross-group calls' })).toBeInTheDocument()
     expect(screen.getByText('Masked fields')).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: 'Allow import' })).toBeInTheDocument()
-    // 脱敏元素共七项，与后端白名单一一对应喵。
-    expect(screen.getAllByRole('checkbox')).toHaveLength(7)
+    // 脱敏元素共八项，与后端白名单一一对应（含新增的推理强度）喵。
+    expect(screen.getAllByRole('checkbox')).toHaveLength(8)
   })
 
   test('hiding the model name turns off and disables the import switch', async () => {
@@ -379,6 +379,7 @@ describe('VirtualModelCandidatesEditor global candidate settings', () => {
           timeout_seconds: 60,
           group_name: 'default',
           real_model_name: 'gpt-4o-mini',
+          reasoning_effort: '',
           allow_cross_group_call: false,
           mask_fields: ['model_name', 'price'],
           importable: false,
@@ -406,6 +407,7 @@ describe('VirtualModelCandidatesEditor global candidate settings', () => {
           timeout_seconds: 60,
           group_name: 'default',
           real_model_name: 'gpt-4o-mini',
+          reasoning_effort: '',
         },
       ],
     })
@@ -455,5 +457,93 @@ describe('VirtualModelCandidatesEditor global candidate settings', () => {
     const savedCandidates = (saveRequest.mock.calls[0][1] as { candidates: Record<string, unknown>[] }).candidates
     expect(savedCandidates[0].allow_cross_group_call).toBe(false)
     expect(savedCandidates[0].upstream_model_id).toBeNull()
+  })
+})
+
+// findReasoningEffortTrigger 按无障碍名称定位推理强度下拉触发器喵。
+// Base UI 的 Select 触发器渲染成 combobox 角色，因此这里按 combobox 查询喵。
+async function findReasoningEffortTrigger() {
+  return screen.findByRole('combobox', { name: 'Reasoning effort override' })
+}
+
+describe('VirtualModelCandidatesEditor reasoning effort', () => {
+  test('a new candidate does not override the reasoning effort by default', async () => {
+    mockApiGet()
+    renderEditor(makeModel([internalCandidate()]))
+    const saveRequest = mockSaveRequest()
+    expandCandidateRow()
+    expect(await findReasoningEffortTrigger()).toHaveTextContent('Do not override')
+    fireEvent.click(screen.getByRole('button', { name: 'Save candidate chain' }))
+    await waitFor(() => expect(saveRequest).toHaveBeenCalledTimes(1))
+    const savedCandidates = (saveRequest.mock.calls[0][1] as { candidates: Record<string, unknown>[] }).candidates
+    // 空串表示不覆盖，但字段本身必须始终出现在整体替换的载荷里喵。
+    expect(savedCandidates[0].reasoning_effort).toBe('')
+  })
+
+  test('a stored reasoning effort is restored into the editor and kept on save', async () => {
+    mockApiGet()
+    renderEditor(makeModel([internalCandidate({ reasoning_effort: 'xhigh' })]))
+    const saveRequest = mockSaveRequest()
+    expandCandidateRow()
+    expect(await findReasoningEffortTrigger()).toHaveTextContent('Extra high')
+    fireEvent.click(screen.getByRole('button', { name: 'Save candidate chain' }))
+    await waitFor(() => expect(saveRequest).toHaveBeenCalledTimes(1))
+    const savedCandidates = (saveRequest.mock.calls[0][1] as { candidates: Record<string, unknown>[] }).candidates
+    expect(savedCandidates[0].reasoning_effort).toBe('xhigh')
+  })
+
+  test('a quick preset fills the level and marks itself as selected', async () => {
+    mockApiGet()
+    renderEditor(makeModel([internalCandidate()]))
+    const saveRequest = mockSaveRequest()
+    expandCandidateRow()
+    const highPreset = await screen.findByRole('button', { name: 'High' })
+    expect(highPreset).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(highPreset)
+    // 点击预设后该预设呈选中态，下拉同步显示对应等级喵。
+    expect(highPreset).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('combobox', { name: 'Reasoning effort override' })).toHaveTextContent('High')
+    fireEvent.click(screen.getByRole('button', { name: 'Save candidate chain' }))
+    await waitFor(() => expect(saveRequest).toHaveBeenCalledTimes(1))
+    const savedCandidates = (saveRequest.mock.calls[0][1] as { candidates: Record<string, unknown>[] }).candidates
+    expect(savedCandidates[0].reasoning_effort).toBe('high')
+  })
+
+  test('choosing a level from the select saves that level for a global custom candidate', async () => {
+    mockApiGet()
+    renderEditor(
+      makeModel([
+        {
+          id: 42,
+          stable_order: 0,
+          source_type: 'custom',
+          enabled: true,
+          max_retries: 0,
+          timeout_seconds: 60,
+          real_model_name: 'direct-model',
+          base_url: 'https://direct.example.com',
+          auth_style: 'bearer',
+          upstream_model_id: null,
+        },
+      ]),
+      'global'
+    )
+    const saveRequest = mockSaveRequest()
+    fireEvent.click(screen.getByRole('button', { name: /direct-model/ }))
+    fireEvent.click(await findReasoningEffortTrigger())
+    // 下拉里「不覆盖」与六个等级都可用，这里点选最低档 Minimal 喵。
+    // 喵~防御：Base UI 的 Select 只接受「从该选项开始的鼠标按压」触发选值，
+    // 单独派发 click 会被它当作误触忽略，因此这里补上 pointerDown / mouseUp / click 的完整按压序列喵。
+    const trigger = screen.getByRole('combobox', { name: 'Reasoning effort override' })
+    const minimalOption = await screen.findByRole('option', { name: 'Minimal' })
+    fireEvent.pointerDown(minimalOption, { pointerType: 'mouse', button: 0 })
+    fireEvent.mouseUp(minimalOption)
+    fireEvent.click(minimalOption)
+    // 先断言选择已经反映到触发器上，再保存，确保断言的是用户可见的选择结果而不是时序巧合喵。
+    await waitFor(() => expect(trigger).toHaveTextContent('Minimal'))
+    fireEvent.click(screen.getByRole('button', { name: 'Save candidate chain' }))
+    await waitFor(() => expect(saveRequest).toHaveBeenCalledTimes(1))
+    const savedCandidates = (saveRequest.mock.calls[0][1] as { candidates: Record<string, unknown>[] }).candidates
+    expect(savedCandidates[0].reasoning_effort).toBe('minimal')
   })
 })

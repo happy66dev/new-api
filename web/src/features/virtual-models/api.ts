@@ -24,6 +24,8 @@ export type VirtualModelMaskField =
   | 'freeze'
   | 'failure_count'
   | 'failure_rules'
+  // reasoning_effort 是候选脱敏元素里新增的一项：隐藏该候选覆盖的推理强度喵。
+  | 'reasoning_effort'
 
 // VirtualModelPricingMode 是全局虚拟模型的计费方式：candidate 按命中候选价格，fixed 使用独立定价喵。
 export type VirtualModelPricingMode = 'candidate' | 'fixed'
@@ -60,6 +62,8 @@ export type VirtualModelCandidate = {
   mask_fields?: VirtualModelMaskField[]
   // importable 标记候选是否允许被导入，仅全局虚拟模型可配置；缺省时按允许处理喵。
   importable?: boolean
+  // reasoning_effort 是候选命中后覆盖请求的推理强度；空串或缺省表示不覆盖喵。
+  reasoning_effort?: string
 }
 
 // VirtualModelCandidateAuthStyle 限制自定义上游能使用的认证头协议喵。
@@ -91,6 +95,8 @@ export type VirtualModelCandidateInput = {
   mask_fields?: VirtualModelMaskField[]
   // importable 标记候选是否允许被导入；仅全局虚拟模型提交该字段，省略表示保持候选既有值喵。
   importable?: boolean
+  // reasoning_effort 是候选命中后覆盖请求的推理强度；候选保存是整体替换，因此始终提交该字段，空串表示不覆盖喵。
+  reasoning_effort?: string
 }
 
 // VirtualModelCandidatesReplaceInput 将候选链与读取时模型版本作为同一个原子写入请求发送喵。
@@ -144,6 +150,10 @@ export type VirtualModel = {
   importable?: boolean
   // stats_level 决定统计口径，空值等价于 virtual（兼容历史数据）喵。
   stats_level?: VirtualModelStatsLevel | ''
+  // user_rpm_limit 是每个用户每分钟最多请求数，整数，0 表示不限喵。
+  user_rpm_limit?: number
+  // model_rpm_limit 是该虚拟模型所有用户合计每分钟最多请求数，整数，0 表示不限喵。
+  model_rpm_limit?: number
   version: number
   candidates?: VirtualModelCandidate[]
   binding_token_ids?: number[]
@@ -168,6 +178,10 @@ export type GlobalVirtualModelInput = VirtualModelInput & {
   per_call_price: number
   importable: boolean
   stats_level: VirtualModelStatsLevel
+  // user_rpm_limit 是每个用户每分钟最多请求数，整数，0 表示不限喵。
+  user_rpm_limit: number
+  // model_rpm_limit 是该虚拟模型所有用户合计每分钟最多请求数，整数，0 表示不限喵。
+  model_rpm_limit: number
 }
 
 // GlobalVirtualModelCloneInput 是管理员克隆全局虚拟模型时提交的载荷；展示名称留空时沿用源模型喵。

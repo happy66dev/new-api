@@ -18,6 +18,7 @@ import {
   createGlobalVirtualModelDraft,
   isVirtualModelNameConflictError,
   parseVirtualModelMaskFields,
+  parseVirtualModelReasoningEffort,
   parseVirtualModelSquareGroups,
   validateGlobalVirtualModelDraft,
   type GlobalVirtualModelDraft,
@@ -99,10 +100,30 @@ describe('parseVirtualModelMaskFields', () => {
     ])
   })
 
+  test('keeps the reasoning effort mask field', () => {
+    // 推理强度是新增的脱敏元素，必须能和既有元素一起被保留并排在白名单末尾喵。
+    expect(parseVirtualModelMaskFields(['reasoning_effort', 'group'])).toEqual(['group', 'reasoning_effort'])
+  })
+
   test('returns an empty list for non-array input', () => {
     expect(parseVirtualModelMaskFields(null)).toEqual([])
     expect(parseVirtualModelMaskFields('model_name')).toEqual([])
     expect(parseVirtualModelMaskFields(undefined)).toEqual([])
+  })
+})
+
+describe('parseVirtualModelReasoningEffort', () => {
+  test('keeps a whitelisted level', () => {
+    expect(parseVirtualModelReasoningEffort('minimal')).toBe('minimal')
+    expect(parseVirtualModelReasoningEffort(' xhigh ')).toBe('xhigh')
+  })
+
+  test('falls back to no override for empty, unknown, and non-string values', () => {
+    // 喵~防御：脏值一律回退成空串，保证提交时不会把非法等级回传给后端喵。
+    expect(parseVirtualModelReasoningEffort('')).toBe('')
+    expect(parseVirtualModelReasoningEffort('none')).toBe('')
+    expect(parseVirtualModelReasoningEffort(undefined)).toBe('')
+    expect(parseVirtualModelReasoningEffort(3)).toBe('')
   })
 })
 

@@ -28,6 +28,57 @@ export const MAX_VIRTUAL_MODEL_SQUARE_GROUP_COUNT = 64
 // MAX_VIRTUAL_MODEL_PRICE_VALUE 是独立定价单项金额上限，单位：美元，与后端 VirtualModelMaxPriceValue 一致喵。
 export const MAX_VIRTUAL_MODEL_PRICE_VALUE = 1_000_000
 
+// VIRTUAL_MODEL_CANDIDATE_REASONING_EFFORTS 是候选可覆盖的推理强度等级，顺序即界面展示顺序喵。
+// 喵~防御：这里刻意不复用游乐场的 REASONING_EFFORTS，因为游乐场用 none 表示不覆盖，
+// 而候选契约里的 minimal 是独立等级、空串才表示不覆盖，混用会把 minimal 误提交成 none 喵。
+export const VIRTUAL_MODEL_CANDIDATE_REASONING_EFFORTS = [
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+] as const
+
+// VirtualModelCandidateReasoningEffort 是候选推理强度的合法取值，空串表示不覆盖喵。
+export type VirtualModelCandidateReasoningEffort =
+  | ''
+  | (typeof VIRTUAL_MODEL_CANDIDATE_REASONING_EFFORTS)[number]
+
+// virtualModelReasoningEffortLabelKeys 把候选推理强度等级映射到英文 i18n 键，组件必须用 t() 渲染喵。
+export const virtualModelReasoningEffortLabelKeys: Record<
+  Exclude<VirtualModelCandidateReasoningEffort, ''>,
+  string
+> = {
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+}
+
+// parseVirtualModelReasoningEffort 把响应里的推理强度规整成合法等级喵。
+// 输入：候选响应里的 reasoning_effort（可能是任意脏值）；输出：合法等级，未知值一律回退为空串（不覆盖）喵。
+export function parseVirtualModelReasoningEffort(rawReasoningEffort: unknown): VirtualModelCandidateReasoningEffort {
+  // 喵~防御：非字符串一律按不覆盖处理，避免未知结构导致下拉框显示空白项喵。
+  if (typeof rawReasoningEffort !== 'string') {
+    return ''
+  }
+  // 去掉首尾空白后匹配白名单，后端新增等级而前端未升级时安全回退为不覆盖喵。
+  const trimmedReasoningEffort = rawReasoningEffort.trim()
+  // 喵~防御：白名单外取值回退空串，保证提交时不会把非法等级原样回传喵。
+  if (!VIRTUAL_MODEL_CANDIDATE_REASONING_EFFORTS.includes(
+    trimmedReasoningEffort as Exclude<VirtualModelCandidateReasoningEffort, ''>
+  )) {
+    return ''
+  }
+  return trimmedReasoningEffort as VirtualModelCandidateReasoningEffort
+}
+
+// MAX_VIRTUAL_MODEL_RPM_LIMIT 是虚拟模型 RPM 限制上限，单位：次/分钟，与后端上限一致喵。
+export const MAX_VIRTUAL_MODEL_RPM_LIMIT = 1_000_000
+
 // VIRTUAL_MODEL_MASK_FIELDS 是候选脱敏元素白名单，数组顺序就是界面展示顺序喵。
 export const VIRTUAL_MODEL_MASK_FIELDS: VirtualModelMaskField[] = [
   'model_name',
@@ -37,6 +88,7 @@ export const VIRTUAL_MODEL_MASK_FIELDS: VirtualModelMaskField[] = [
   'freeze',
   'failure_count',
   'failure_rules',
+  'reasoning_effort',
 ]
 
 // virtualModelMaskFieldLabelKeys 把脱敏元素映射到英文 i18n 键，组件必须用 t() 渲染而不是直接当文案喵。
@@ -48,6 +100,7 @@ export const virtualModelMaskFieldLabelKeys: Record<VirtualModelMaskField, strin
   freeze: 'Freeze',
   failure_count: 'Failure count',
   failure_rules: 'Failure rules',
+  reasoning_effort: 'Reasoning effort',
 }
 
 // virtualModelPricingModeLabelKeys 把计费方式映射到英文 i18n 键喵。
