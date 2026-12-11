@@ -53,6 +53,7 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -1361,13 +1362,23 @@ export function DetailsDialog(props: DetailsDialogProps) {
                       <span className='min-w-0 font-medium break-all'>
                         {candidate.label || '—'}
                       </span>
-                      {candidate.source && (
-                        <StatusBadge
-                          label={candidate.source}
-                          variant='neutral'
+                      {/* 个人虚拟模型的内部候选带分组名时显示分组徽标，取代 internal 来源徽标；
+                          没有分组名（全局虚拟模型与旧日志）时保持原来的来源徽标喵。 */}
+                      {hasCandidateGroupName(candidate.group_name) ? (
+                        <GroupBadge
+                          group={candidate.group_name}
                           size='sm'
                           copyable={false}
                         />
+                      ) : (
+                        candidate.source && (
+                          <StatusBadge
+                            label={candidate.source}
+                            variant='neutral'
+                            size='sm'
+                            copyable={false}
+                          />
+                        )
                       )}
                       {candidate.status_code != null &&
                         candidate.status_code > 0 && (
@@ -1510,4 +1521,10 @@ export function DetailsDialog(props: DetailsDialogProps) {
 
 function isDisplayableType(type: number): boolean {
   return [0, 2, 5, 6, 8, 9].includes(type)
+}
+
+/** 判断候选尝试记录是否带了可展示的分组名喵。 */
+function hasCandidateGroupName(groupName: string | null | undefined): boolean {
+  // 喵~防御：字段缺失、非字符串或只有空白时都视为没有分组名，回退到原来的来源徽标喵。
+  return typeof groupName === 'string' && groupName.trim() !== ''
 }

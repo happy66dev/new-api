@@ -252,6 +252,8 @@ export interface LogOtherData {
     seq: number
     candidate_id?: number
     source?: 'internal' | 'custom' | string
+    // group_name 只有个人虚拟模型的内部候选会带分组名，全局虚拟模型与旧日志没有该字段喵。
+    group_name?: string
     label?: string
     success: boolean
     status_code?: number
