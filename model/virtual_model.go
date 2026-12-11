@@ -1171,17 +1171,49 @@ func UpsertVirtualModelCustomFreezeStateWithDB(database *gorm.DB, ownerUserID in
 	if database == nil {
 		return errors.New("virtual model database is unavailable")
 	}
-	// 喵~防御：使用数据库原子 upsert，避免并发首次冻结时唯一键竞争导致请求被错误拒绝喵。
-	return database.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "owner_user_id"}, {Name: "identity_digest"}},
-		DoUpdates: clause.Assignments(map[string]any{
+	// 喵~防御：刻yi不用 ON CONFLICT DO UPDATE 引用旧列——PostgreSQL 会把 DO UPDATE 里未限定的旧列判为歧义
+	// （SQLSTATE 42702），而该错误在计划分析阶段抛出，表里没有行也照样失败；MySQL 5.7 又不接受表限定写法。
+	// 因此拆成「普通 UPDATE → 缺失则 INSERT ... DO NOTHING → 回放一次 UPDATE」三步，三方言都合法喵。
+	session := database.Session(&gorm.Session{SkipDefaultTransaction: true})
+	trimmedFailureClass := strings.TrimSpace(failureClass)
+	updated := session.Model(&VirtualModelCustomFreezeState{}).
+		Where("owner_user_id = ? AND identity_digest = ?", ownerUserID, identityDigest).
+		Updates(map[string]any{
 			// 喵~防御：并发失败不得将更长的既有冻结缩短为较短的新冻结时间喵。
 			"frozen_until":       gorm.Expr("CASE WHEN frozen_until > ? THEN frozen_until ELSE ? END", frozenUntil, frozenUntil),
 			"consecutive_fails":  gorm.Expr("consecutive_fails + ?", 1),
-			"last_failure_class": strings.TrimSpace(failureClass),
+			"last_failure_class": trimmedFailureClass,
 			"updated_time":       currentTimestamp,
-		}),
-	}).Create(&VirtualModelCustomFreezeState{OwnerUserID: ownerUserID, IdentityDigest: identityDigest, FrozenUntil: frozenUntil, ConsecutiveFails: 1, LastFailureClass: strings.TrimSpace(failureClass), UpdatedTime: currentTimestamp}).Error
+		})
+	if updated.Error != nil {
+		return updated.Error
+	}
+	// 喵~防御：行已存在时 UPDATE 已完成全部语义，无需再写喵。
+	if updated.RowsAffected > 0 {
+		return nil
+	}
+	inserted := session.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "owner_user_id"}, {Name: "identity_digest"}},
+		DoNothing: true,
+	}).Create(&VirtualModelCustomFreezeState{OwnerUserID: ownerUserID, IdentityDigest: identityDigest, FrozenUntil: frozenUntil, ConsecutiveFails: 1, LastFailureClass: trimmedFailureClass, UpdatedTime: currentTimestamp})
+	if inserted.Error != nil {
+		return inserted.Error
+	}
+	// 喵~防御：INSERT 被并发的先到者占掉时，上面那次 UPDATE 的增量丢失，回放一次把它补回来喵。
+	if inserted.RowsAffected == 0 {
+		replayed := session.Model(&VirtualModelCustomFreezeState{}).
+			Where("owner_user_id = ? AND identity_digest = ?", ownerUserID, identityDigest).
+			Updates(map[string]any{
+				"frozen_until":       gorm.Expr("CASE WHEN frozen_until > ? THEN frozen_until ELSE ? END", frozenUntil, frozenUntil),
+				"consecutive_fails":  gorm.Expr("consecutive_fails + ?", 1),
+				"last_failure_class": trimmedFailureClass,
+				"updated_time":       currentTimestamp,
+			})
+		if replayed.Error != nil {
+			return replayed.Error
+		}
+	}
+	return nil
 }
 
 // UpsertVirtualModelCustomFreezeState 在 owner 范围内更新自定义上游自动冻结状态喵。
@@ -1484,17 +1516,47 @@ func UpsertVirtualModelInternalFreezeStateWithDB(database *gorm.DB, ownerUserID 
 	if database == nil {
 		return errors.New("virtual model database is unavailable")
 	}
-	// 喵~防御：使用数据库原子 upsert，避免并发首次冻结时唯一键竞争导致请求被错误拒绝喵。
-	return database.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "owner_user_id"}, {Name: "candidate_id"}},
-		DoUpdates: clause.Assignments(map[string]any{
+	// 喵~防御：与本文件自定义候选同一口径，不用 ON CONFLICT DO UPDATE 引用旧列，避免 PostgreSQL 42702 喵。
+	session := database.Session(&gorm.Session{SkipDefaultTransaction: true})
+	trimmedFailureClass := strings.TrimSpace(failureClass)
+	updated := session.Model(&VirtualModelInternalFreezeState{}).
+		Where("owner_user_id = ? AND candidate_id = ?", ownerUserID, candidateID).
+		Updates(map[string]any{
 			// 喵~防御：并发失败不得将更长的既有冻结缩短为较短的新冻结时间喵。
 			"frozen_until":       gorm.Expr("CASE WHEN frozen_until > ? THEN frozen_until ELSE ? END", frozenUntil, frozenUntil),
 			"consecutive_fails":  gorm.Expr("consecutive_fails + ?", 1),
-			"last_failure_class": strings.TrimSpace(failureClass),
+			"last_failure_class": trimmedFailureClass,
 			"updated_time":       currentTimestamp,
-		}),
-	}).Create(&VirtualModelInternalFreezeState{OwnerUserID: ownerUserID, CandidateID: candidateID, FrozenUntil: frozenUntil, ConsecutiveFails: 1, LastFailureClass: strings.TrimSpace(failureClass), UpdatedTime: currentTimestamp}).Error
+		})
+	if updated.Error != nil {
+		return updated.Error
+	}
+	// 喵~防御：行已存在时 UPDATE 已完成全部语义，无需再写喵。
+	if updated.RowsAffected > 0 {
+		return nil
+	}
+	inserted := session.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "owner_user_id"}, {Name: "candidate_id"}},
+		DoNothing: true,
+	}).Create(&VirtualModelInternalFreezeState{OwnerUserID: ownerUserID, CandidateID: candidateID, FrozenUntil: frozenUntil, ConsecutiveFails: 1, LastFailureClass: trimmedFailureClass, UpdatedTime: currentTimestamp})
+	if inserted.Error != nil {
+		return inserted.Error
+	}
+	// 喵~防御：INSERT 被并发的先到者占掉时，上面那次 UPDATE 的增量丢失，回放一次把它补回来喵。
+	if inserted.RowsAffected == 0 {
+		replayed := session.Model(&VirtualModelInternalFreezeState{}).
+			Where("owner_user_id = ? AND candidate_id = ?", ownerUserID, candidateID).
+			Updates(map[string]any{
+				"frozen_until":       gorm.Expr("CASE WHEN frozen_until > ? THEN frozen_until ELSE ? END", frozenUntil, frozenUntil),
+				"consecutive_fails":  gorm.Expr("consecutive_fails + ?", 1),
+				"last_failure_class": trimmedFailureClass,
+				"updated_time":       currentTimestamp,
+			})
+		if replayed.Error != nil {
+			return replayed.Error
+		}
+	}
+	return nil
 }
 
 // UpsertVirtualModelInternalFreezeState 在 owner 范围内更新内部候选的自动冻结状态喵。
