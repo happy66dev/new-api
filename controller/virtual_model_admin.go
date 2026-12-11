@@ -386,10 +386,12 @@ func cloneGlobalVirtualModelCandidates(tx *gorm.DB, sourceModelID int, clonedMod
 			HedgeFreezeSeconds:  sourceCandidate.HedgeFreezeSeconds,
 			AllowCrossGroupCall: sourceCandidate.AllowCrossGroupCall,
 			MaskFields:          sourceCandidate.MaskFields,
-			Importable:          sourceCandidate.Importable,
-			Version:             1,
-			CreatedTime:         common.GetTimestamp(),
-			UpdatedTime:         common.GetTimestamp(),
+			// 候选推理强度随克隆一起复制，保证克隆体的执行语义与源模型一致喵。
+			ReasoningEffort: sourceCandidate.ReasoningEffort,
+			Importable:      sourceCandidate.Importable,
+			Version:         1,
+			CreatedTime:     common.GetTimestamp(),
+			UpdatedTime:     common.GetTimestamp(),
 		}
 		if createError := tx.Create(&clonedCandidate).Error; createError != nil {
 			return createError

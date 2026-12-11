@@ -45,6 +45,9 @@ const (
 	ContextKeyVirtualModelLogModelName ContextKey = "virtual_model_log_model_name"
 	// ContextKeyVirtualModelStatsModelName 保存全局虚拟模型统计聚合应使用的模型名（按统计级别可能是虚拟模型名或命中候选名）喵。
 	ContextKeyVirtualModelStatsModelName ContextKey = "virtual_model_stats_model_name"
+	// ContextKeyVirtualModelReasoningEffort 保存当前命中候选配置的推理强度等级，供 relay 层覆盖请求里的推理强度喵。
+	// 只有候选显式配置了等级时才有值；每次候选激活都会重写，没有配置时写入空串以清掉上一个候选的设置喵。
+	ContextKeyVirtualModelReasoningEffort ContextKey = "virtual_model_reasoning_effort"
 	// ContextKeyUpstreamModelRelay 标记请求已注入自定义上游临时渠道，后续由原生 relay 中转链执行（自动格式转换）喵。
 	ContextKeyUpstreamModelRelay ContextKey = "upstream_model_relay"
 	// ContextKeyUpstreamModelRelayContext 保存自定义上游 relay 执行的结算上下文（模型/预扣/共享等）喵。

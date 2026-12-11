@@ -586,3 +586,132 @@ func TestApplyReasoningModelSuffixPreservesGpt51CodexMax(t *testing.T) {
 	assert.Nil(t, info.ReasoningConversion)
 	assert.Equal(t, "gpt-5.1-codex-max", hostreasoning.BaseModelName("gpt-5.1-codex-max"))
 }
+
+// newVirtualModelReasoningTestContext 构造带候选推理强度上下文键的测试上下文喵。
+// 输入：测试对象与候选等级字符串（空串表示候选没有配置覆盖）喵。
+// 输出：可直接传给 ApplyReasoningModelSuffix 的 Gin 上下文喵。
+func newVirtualModelReasoningTestContext(t *testing.T, candidateEffort string) *gin.Context {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	common.SetContextKey(ctx, constant.ContextKeyVirtualModelReasoningEffort, candidateEffort)
+	return ctx
+}
+
+func TestApplyReasoningModelSuffixCandidateEffortOverridesRequestAndSuffix(t *testing.T) {
+	request := &dto.GeneralOpenAIRequest{Model: "qwen3.8-max@effort:low", ReasoningEffort: "medium"}
+	info := &relaycommon.RelayInfo{
+		OriginModelName: request.Model,
+		Request:         request,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: request.Model,
+		},
+	}
+	ctx := newVirtualModelReasoningTestContext(t, "xhigh")
+
+	require.NoError(t, ApplyReasoningModelSuffix(ctx, info, request))
+	// 候选等级优先于模型名后缀与请求字段，最终写进出站 DTO 的等级必须是候选配置喵。
+	assert.Equal(t, "xhigh", request.ReasoningEffort)
+	require.NotNil(t, info.ReasoningConversion)
+	assert.Equal(t, "enabled", info.ReasoningConversion.Mode)
+	assert.Equal(t, "xhigh", info.ReasoningConversion.Effort)
+}
+
+func TestApplyReasoningModelSuffixCandidateEffortAppliesWithoutSuffix(t *testing.T) {
+	request := &dto.GeneralOpenAIRequest{Model: "qwen3.8-max"}
+	info := &relaycommon.RelayInfo{
+		OriginModelName: request.Model,
+		Request:         request,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: request.Model,
+		},
+	}
+	ctx := newVirtualModelReasoningTestContext(t, "low")
+
+	require.NoError(t, ApplyReasoningModelSuffix(ctx, info, request))
+	// 模型名没有任何推理后缀时，候选等级同样要生效喵。
+	assert.Equal(t, "low", request.ReasoningEffort)
+	require.NotNil(t, info.ReasoningConversion)
+	assert.Equal(t, "enabled", info.ReasoningConversion.Mode)
+}
+
+func TestApplyReasoningModelSuffixCandidateEffortKeepsRequestSummaryVisibility(t *testing.T) {
+	request := &dto.ClaudeRequest{Model: "claude-3-7-sonnet", Thinking: &dto.Thinking{Type: "enabled", BudgetTokens: new(int)}}
+	*request.Thinking.BudgetTokens = 2048
+	request.Thinking.Display = "omitted"
+	info := &relaycommon.RelayInfo{
+		OriginModelName: request.Model,
+		Request:         request,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: request.Model,
+		},
+	}
+	ctx := newVirtualModelReasoningTestContext(t, "high")
+
+	require.NoError(t, ApplyReasoningModelSuffix(ctx, info, request))
+	require.NotNil(t, info.ReasoningConversion)
+	assert.Equal(t, "high", info.ReasoningConversion.Effort)
+	// 摘要可见性来自请求本身，候选覆盖只改强度，不能把「不返回思考摘要」改成返回喵。
+	require.NotNil(t, info.ReasoningConversion.IncludeThoughts)
+	assert.False(t, *info.ReasoningConversion.IncludeThoughts)
+}
+
+func TestApplyReasoningModelSuffixCandidateEffortSkipsWhenRequestDisablesThinking(t *testing.T) {
+	testCases := []struct {
+		name string
+		// request 是本次请求体，关闭表达各不相同喵。
+		request *dto.GeneralOpenAIRequest
+		// expectedReasoning 是请求体里 reasoning 字段的原文，必须保持不变喵。
+		expectedReasoning string
+		// expectedReasoningEffort 是请求体里 reasoning_effort 的原文，必须保持不变喵。
+		expectedReasoningEffort string
+	}{
+		{name: "reasoning_effort_none", request: &dto.GeneralOpenAIRequest{Model: "qwen3.8-max", ReasoningEffort: "none"}, expectedReasoning: "", expectedReasoningEffort: "none"},
+		{name: "reasoning_enabled_false", request: &dto.GeneralOpenAIRequest{Model: "qwen3.8-max", Reasoning: []byte(`{"enabled":false}`)}, expectedReasoning: `{"enabled":false}`},
+		{name: "reasoning_max_tokens_zero", request: &dto.GeneralOpenAIRequest{Model: "qwen3.8-max", Reasoning: []byte(`{"max_tokens":0}`)}, expectedReasoning: `{"max_tokens":0}`},
+		// 厂商扩展字段的关闭表达同样必须被尊重，候选等级不得把已关闭的思考重新打开喵。
+		{name: "enable_thinking_false", request: &dto.GeneralOpenAIRequest{Model: "qwen3.8-max", EnableThinking: []byte(`false`)}},
+		{name: "chat_template_kwargs_disabled", request: &dto.GeneralOpenAIRequest{Model: "qwen3.8-max", ChatTemplateKwargs: []byte(`{"enable_thinking":false}`)}},
+		{name: "think_false", request: &dto.GeneralOpenAIRequest{Model: "qwen3.8-max", Think: []byte(`false`)}},
+		{name: "thinking_type_disabled", request: &dto.GeneralOpenAIRequest{Model: "qwen3.8-max", THINKING: []byte(`{"type":"disabled"}`)}},
+		{name: "thinking_budget_zero", request: &dto.GeneralOpenAIRequest{Model: "qwen3.8-max", ThinkingBudget: []byte(`0`)}},
+		{name: "thinking_token_budget_zero", request: &dto.GeneralOpenAIRequest{Model: "qwen3.8-max", ThinkingTokenBudget: []byte(`0`)}},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{
+				OriginModelName: testCase.request.Model,
+				Request:         testCase.request,
+				ChannelMeta: &relaycommon.ChannelMeta{
+					UpstreamModelName: testCase.request.Model,
+				},
+			}
+			ctx := newVirtualModelReasoningTestContext(t, "max")
+
+			require.NoError(t, ApplyReasoningModelSuffix(ctx, info, testCase.request))
+			// 请求明确关闭思考时尊重请求，候选等级与后缀都不干预，请求里的推理字段必须原样保留喵。
+			assert.Equal(t, testCase.expectedReasoningEffort, testCase.request.ReasoningEffort)
+			assert.Equal(t, testCase.expectedReasoning, string(testCase.request.Reasoning))
+			assert.Nil(t, info.ReasoningConversion)
+		})
+	}
+}
+
+func TestApplyReasoningModelSuffixCandidateEffortIgnoresInvalidValue(t *testing.T) {
+	request := &dto.GeneralOpenAIRequest{Model: "qwen3.8-max"}
+	info := &relaycommon.RelayInfo{
+		OriginModelName: request.Model,
+		Request:         request,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			UpstreamModelName: request.Model,
+		},
+	}
+	ctx := newVirtualModelReasoningTestContext(t, "turbo")
+
+	require.NoError(t, ApplyReasoningModelSuffix(ctx, info, request))
+	// 非法等级不能让请求失败，也不能改写请求里的推理强度喵。
+	assert.Empty(t, request.ReasoningEffort)
+	assert.Nil(t, info.ReasoningConversion)
+}

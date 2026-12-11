@@ -183,7 +183,7 @@ func TestGlobalVirtualModelSquareDetailMasksForNonAdmin(t *testing.T) {
 	setupGlobalVirtualModelSquareTestDB(t)
 	virtualModel := &model.VirtualModel{OwnerUserID: model.GlobalVirtualModelOwnerID, NormalizedName: "mask-plan", DisplayName: "Mask Plan", Enabled: true, SquareVisible: true, SquareGroups: `["default"]`, Importable: true, PricingMode: model.VirtualModelPricingCandidate, Version: 1, TotalTimeoutSeconds: 120, MaxLoopRounds: 1}
 	require.NoError(t, model.DB.Create(virtualModel).Error)
-	candidate := &model.VirtualModelCandidate{VirtualModelID: virtualModel.ID, StableOrder: 0, SourceType: model.VirtualModelSourceInternal, Enabled: true, TimeoutSeconds: 60, Version: 1, Importable: true, MaskFields: `["model_name","price"]`}
+	candidate := &model.VirtualModelCandidate{VirtualModelID: virtualModel.ID, StableOrder: 0, SourceType: model.VirtualModelSourceInternal, Enabled: true, TimeoutSeconds: 60, Version: 1, Importable: true, ReasoningEffort: "high", MaskFields: `["model_name","price","reasoning_effort"]`}
 	require.NoError(t, model.DB.Create(candidate).Error)
 	require.NoError(t, model.DB.Create(&model.VirtualModelInternalCandidate{CandidateID: candidate.ID, GroupName: "default", RealModelName: "gpt-secret"}).Error)
 
@@ -203,9 +203,37 @@ func TestGlobalVirtualModelSquareDetailMasksForNonAdmin(t *testing.T) {
 	require.Equal(t, "候选 1", maskedCandidate.Label)
 	require.Nil(t, maskedCandidate.Price)
 	require.NotContains(t, recorder.Body.String(), "gpt-secret")
+	// 推理强度被隐藏时置空并单独打标，前端据此区分「不覆盖」与「已隐藏」喵。
+	require.Empty(t, maskedCandidate.ReasoningEffort)
+	require.True(t, maskedCandidate.ReasoningEffortMasked)
 	// 未被隐藏的元素照常返回喵。
 	require.Equal(t, "default", maskedCandidate.GroupName)
 	require.NotNil(t, maskedCandidate.Freeze)
+}
+
+// TestGlobalVirtualModelSquareDetailShowsUnmaskedReasoningEffort 验证未被脱敏的候选推理强度会如实返回且不带隐藏标记喵。
+func TestGlobalVirtualModelSquareDetailShowsUnmaskedReasoningEffort(t *testing.T) {
+	setupGlobalVirtualModelSquareTestDB(t)
+	virtualModel := &model.VirtualModel{OwnerUserID: model.GlobalVirtualModelOwnerID, NormalizedName: "effort-plan", DisplayName: "Effort Plan", Enabled: true, SquareVisible: true, SquareGroups: `["default"]`, Importable: true, PricingMode: model.VirtualModelPricingCandidate, Version: 1, TotalTimeoutSeconds: 120, MaxLoopRounds: 1}
+	require.NoError(t, model.DB.Create(virtualModel).Error)
+	// 候选配置了推理强度，但脱敏元素里没有 reasoning_effort，普通用户也应看到等级喵。
+	candidate := &model.VirtualModelCandidate{VirtualModelID: virtualModel.ID, StableOrder: 0, SourceType: model.VirtualModelSourceInternal, Enabled: true, TimeoutSeconds: 60, Version: 1, Importable: true, ReasoningEffort: "high", MaskFields: `["price"]`}
+	require.NoError(t, model.DB.Create(candidate).Error)
+	require.NoError(t, model.DB.Create(&model.VirtualModelInternalCandidate{CandidateID: candidate.ID, GroupName: "default", RealModelName: "gpt-effort"}).Error)
+
+	ctx, recorder := newSquareViewerContext(7, map[string]string{"default": "默认分组"}, "default", gin.Params{{Key: "id", Value: fmt.Sprintf("%d", virtualModel.ID)}})
+	GetGlobalVirtualModelSquareDetail(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var detailResponse struct {
+		Success bool                           `json:"success"`
+		Data    globalVirtualModelSquareDetail `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &detailResponse))
+	require.True(t, detailResponse.Success)
+	require.Len(t, detailResponse.Data.Candidates, 1)
+	// 推理强度如实返回且没有隐藏标记，前端据此显示等级而不是「已隐藏」喵。
+	require.Equal(t, "high", detailResponse.Data.Candidates[0].ReasoningEffort)
+	require.False(t, detailResponse.Data.Candidates[0].ReasoningEffortMasked)
 }
 
 // TestGlobalVirtualModelSquareDetailMarksUnhittableCandidates 验证详情会标出无法命中的候选及原因喵。

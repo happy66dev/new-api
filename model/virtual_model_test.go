@@ -341,6 +341,68 @@ func TestVirtualModelStatsModelName(t *testing.T) {
 	require.False(t, nilModel.IsGlobalVirtualModel())
 }
 
+// TestValidateVirtualModelCandidateReasoningEffort 验证候选推理强度等级只接受空值与六个有效等级喵。
+func TestValidateVirtualModelCandidateReasoningEffort(t *testing.T) {
+	// 构造一份合法候选作为基准，逐项替换推理强度观察校验结果喵。
+	newCandidate := func(reasoningEffort string) *VirtualModelCandidate {
+		return &VirtualModelCandidate{VirtualModelID: 1, StableOrder: 0, SourceType: VirtualModelSourceInternal, TimeoutSeconds: 60, ReasoningEffort: reasoningEffort}
+	}
+	// 空值表示候选不覆盖请求，必须放行喵。
+	require.NoError(t, ValidateVirtualModelCandidate(newCandidate("")))
+	// 纯空白与空值同义，同样表示不覆盖喵。
+	require.NoError(t, ValidateVirtualModelCandidate(newCandidate("  ")))
+	// 六个有效等级全部放行喵。
+	for _, validEffort := range []string{"minimal", "low", "medium", "high", "xhigh", "max"} {
+		require.NoError(t, ValidateVirtualModelCandidate(newCandidate(validEffort)), "effort %q should be accepted", validEffort)
+	}
+	// 大小写与首尾空白会被规范化后接受喵。
+	require.NoError(t, ValidateVirtualModelCandidate(newCandidate(" HIGH ")))
+	// none 表示关闭思考，不能作为覆盖目标，必须拒绝喵。
+	require.Error(t, ValidateVirtualModelCandidate(newCandidate("none")))
+	// 未知等级必须拒绝，避免写入无法识别的配置喵。
+	require.Error(t, ValidateVirtualModelCandidate(newCandidate("turbo")))
+	// 超长字符串同样属于非法值喵。
+	require.Error(t, ValidateVirtualModelCandidate(newCandidate(strings.Repeat("a", 32))))
+}
+
+// TestVirtualModelCandidateSnapshotCarriesReasoningEffort 验证候选快照会带出推理强度等级喵。
+func TestVirtualModelCandidateSnapshotCarriesReasoningEffort(t *testing.T) {
+	// 使用独立内存数据库，避免污染真实连接喵。
+	database, openError := gorm.Open(sqlite.Open("file:virtual-model-reasoning-snapshot?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, openError)
+	// 保存并替换全局数据库连接，测试结束后恢复并释放喵。
+	originalDatabase := DB
+	DB = database
+	t.Cleanup(func() {
+		DB = originalDatabase
+		sqlDatabase, closeError := database.DB()
+		if closeError == nil {
+			_ = sqlDatabase.Close()
+		}
+	})
+	require.NoError(t, database.AutoMigrate(&VirtualModelCandidate{}, &VirtualModelInternalCandidate{}, &VirtualModelCustomCandidate{}))
+
+	// 内部候选配置 xhigh，自定义候选配置 low，另建一个不覆盖请求的候选作为对照喵。
+	internalCandidate := &VirtualModelCandidate{VirtualModelID: 11, StableOrder: 0, SourceType: VirtualModelSourceInternal, Enabled: true, TimeoutSeconds: 60, ReasoningEffort: "xhigh", Version: 1}
+	require.NoError(t, database.Create(internalCandidate).Error)
+	require.NoError(t, database.Create(&VirtualModelInternalCandidate{CandidateID: internalCandidate.ID, GroupName: "default", RealModelName: "gpt-5"}).Error)
+	customCandidate := &VirtualModelCandidate{VirtualModelID: 11, StableOrder: 1, SourceType: VirtualModelSourceCustom, Enabled: true, TimeoutSeconds: 60, ReasoningEffort: "low", Version: 1}
+	require.NoError(t, database.Create(customCandidate).Error)
+	require.NoError(t, database.Create(&VirtualModelCustomCandidate{CandidateID: customCandidate.ID, EncryptedBaseURL: "enc-base", EncryptedAPIKey: "enc-key", RealModelName: "custom-model", AuthStyle: VirtualModelAuthBearer}).Error)
+	plainCandidate := &VirtualModelCandidate{VirtualModelID: 11, StableOrder: 2, SourceType: VirtualModelSourceInternal, Enabled: true, TimeoutSeconds: 60, Version: 1}
+	require.NoError(t, database.Create(plainCandidate).Error)
+	require.NoError(t, database.Create(&VirtualModelInternalCandidate{CandidateID: plainCandidate.ID, GroupName: "default", RealModelName: "gpt-4o"}).Error)
+
+	snapshots, queryError := GetEnabledVirtualModelCandidateSnapshotsWithDB(database, 11)
+	require.NoError(t, queryError)
+	require.Len(t, snapshots, 3)
+	// 内部候选与自定义候选都要能拿到各自的推理强度喵。
+	require.Equal(t, "xhigh", snapshots[0].ReasoningEffort)
+	require.Equal(t, "low", snapshots[1].ReasoningEffort)
+	// 未配置的候选必须为空串，表示不覆盖请求喵。
+	require.Empty(t, snapshots[2].ReasoningEffort)
+}
+
 // TestVirtualModelNameOccupancy 验证全局与个人模型的名称占用校验喵。
 func TestVirtualModelNameOccupancy(t *testing.T) {
 	// 使用独立内存数据库，避免污染真实连接喵。

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	// 候选推理强度等级复用推理意图层的统一解析器，保证与模型名后缀使用同一套枚举喵。
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -150,6 +152,8 @@ const (
 	VirtualModelMaskFailureCount VirtualModelMaskField = "failure_count"
 	// VirtualModelMaskFailureRules 隐藏候选的失败规则喵。
 	VirtualModelMaskFailureRules VirtualModelMaskField = "failure_rules"
+	// VirtualModelMaskReasoningEffort 隐藏候选配置的推理强度等级喵。
+	VirtualModelMaskReasoningEffort VirtualModelMaskField = "reasoning_effort"
 )
 
 // allowedVirtualModelMaskFields 是候选脱敏元素的白名单，保存与读取都只认这些值喵。
@@ -161,6 +165,8 @@ var allowedVirtualModelMaskFields = map[VirtualModelMaskField]bool{
 	VirtualModelMaskFreeze:       true,
 	VirtualModelMaskFailureCount: true,
 	VirtualModelMaskFailureRules: true,
+	// 候选推理强度等级同样支持脱敏，避免通过等级反推上游能力喵。
+	VirtualModelMaskReasoningEffort: true,
 }
 
 // VirtualModelMaxAliasLength 是全局虚拟模型别名的最大长度，单位：字符喵。
@@ -256,11 +262,14 @@ type VirtualModelCandidate struct {
 	MaskFields string `json:"mask_fields" gorm:"type:text"`
 	// Importable 控制该候选是否允许被普通用户导入到自己的虚拟模型里喵。
 	// 喵~防御：不带 default 标签，默认值由控制面归一化给出，避免数据库默认值在三种库上表现不一致喵。
-	Importable  bool           `json:"importable"`
-	Version     int64          `json:"version" gorm:"default:1"`
-	CreatedTime int64          `json:"created_time" gorm:"bigint"`
-	UpdatedTime int64          `json:"updated_time" gorm:"bigint"`
-	DeletedAt   gorm.DeletedAt `json:"-" gorm:"index"`
+	Importable bool `json:"importable"`
+	// ReasoningEffort 是候选级推理强度等级：空串表示不覆盖请求，其余只允许 minimal/low/medium/high/xhigh/max 喵。
+	// 喵~防御：不带 default 标签，零值空串本身就表示「不覆盖」，由代码而非数据库默认值保证语义一致喵。
+	ReasoningEffort string         `json:"reasoning_effort" gorm:"type:varchar(16)"`
+	Version         int64          `json:"version" gorm:"default:1"`
+	CreatedTime     int64          `json:"created_time" gorm:"bigint"`
+	UpdatedTime     int64          `json:"updated_time" gorm:"bigint"`
+	DeletedAt       gorm.DeletedAt `json:"-" gorm:"index"`
 }
 
 // VirtualModelInternalCandidate 保存 new-api 内部候选的分组和真实模型喵。
@@ -777,6 +786,30 @@ func ValidateVirtualModelCandidate(candidate *VirtualModelCandidate) error {
 	if _, maskFieldsError := ParseVirtualModelMaskFields(candidate.MaskFields); maskFieldsError != nil {
 		return maskFieldsError
 	}
+	// 喵~防御：候选推理强度只接受空值（不覆盖）或六个有效等级，none 表示关闭思考、不能作为覆盖目标喵。
+	if effortError := validateVirtualModelCandidateReasoningEffort(candidate.ReasoningEffort); effortError != nil {
+		return effortError
+	}
+	return nil
+}
+
+// validateVirtualModelCandidateReasoningEffort 校验候选级推理强度等级喵。
+// 输入：候选保存的等级字符串（可能为空或带空白）；输出：非法值时的中文错误喵。
+// 边界条件：空串与纯空白都表示「不覆盖请求」；none 虽能被解析器识别，但语义是关闭思考，必须拒绝喵。
+func validateVirtualModelCandidateReasoningEffort(reasoningEffort string) error {
+	// 喵~防御：空值直接放行，表示该候选不覆盖请求里的推理强度喵。
+	if strings.TrimSpace(reasoningEffort) == "" {
+		return nil
+	}
+	parsedEffort, parseError := reasoning.ParseEffort(reasoningEffort)
+	// 喵~防御：解析失败说明等级不在枚举内，返回中性中文提示而不回显原始输入喵。
+	if parseError != nil {
+		return errors.New("虚拟模型候选推理强度无效，只支持 minimal、low、medium、high、xhigh、max")
+	}
+	// 喵~防御：none 表示关闭思考，与「覆盖推理强度」语义冲突，一律拒绝保存喵。
+	if parsedEffort == reasoning.EffortNone {
+		return errors.New("虚拟模型候选推理强度不支持 none，请留空表示不覆盖")
+	}
 	return nil
 }
 
@@ -991,6 +1024,8 @@ type VirtualModelCandidateSnapshot struct {
 	MaskFields string
 	// Importable 控制该候选是否允许被普通用户导入到自己名下喵。
 	Importable bool
+	// ReasoningEffort 是候选级推理强度等级，空串表示不覆盖请求里的推理强度喵。
+	ReasoningEffort string
 }
 
 // VirtualModelInternalCandidateSnapshot 保留旧名称兼容现有内部候选调用代码喵。
@@ -1019,7 +1054,7 @@ func GetEnabledVirtualModelCandidateSnapshotsWithDB(database *gorm.DB, virtualMo
 	}
 	candidateSnapshots := make([]VirtualModelCandidateSnapshot, 0)
 	queryError := database.Model(&VirtualModelCandidate{}).
-		Select("virtual_model_candidates.id AS candidate_id, virtual_model_candidates.virtual_model_id, virtual_model_candidates.stable_order, virtual_model_candidates.source_type, virtual_model_candidates.enabled, virtual_model_candidates.max_retries, virtual_model_candidates.timeout_seconds, virtual_model_candidates.hedge_threshold, virtual_model_candidates.hedge_freeze_seconds, virtual_model_candidates.allow_cross_group_call, virtual_model_candidates.mask_fields, virtual_model_candidates.importable, virtual_model_internal_candidates.group_name, CASE WHEN virtual_model_candidates.source_type = ? THEN virtual_model_internal_candidates.real_model_name ELSE virtual_model_custom_candidates.real_model_name END AS real_model_name, virtual_model_custom_candidates.encrypted_base_url, virtual_model_custom_candidates.base_url_summary, virtual_model_custom_candidates.base_url_fingerprint, virtual_model_custom_candidates.encrypted_api_key, virtual_model_custom_candidates.api_key_fingerprint, virtual_model_custom_candidates.credential_version, virtual_model_custom_candidates.auth_style, virtual_model_custom_candidates.upstream_model_id", VirtualModelSourceInternal).
+		Select("virtual_model_candidates.id AS candidate_id, virtual_model_candidates.virtual_model_id, virtual_model_candidates.stable_order, virtual_model_candidates.source_type, virtual_model_candidates.enabled, virtual_model_candidates.max_retries, virtual_model_candidates.timeout_seconds, virtual_model_candidates.hedge_threshold, virtual_model_candidates.hedge_freeze_seconds, virtual_model_candidates.allow_cross_group_call, virtual_model_candidates.mask_fields, virtual_model_candidates.importable, virtual_model_candidates.reasoning_effort, virtual_model_internal_candidates.group_name, CASE WHEN virtual_model_candidates.source_type = ? THEN virtual_model_internal_candidates.real_model_name ELSE virtual_model_custom_candidates.real_model_name END AS real_model_name, virtual_model_custom_candidates.encrypted_base_url, virtual_model_custom_candidates.base_url_summary, virtual_model_custom_candidates.base_url_fingerprint, virtual_model_custom_candidates.encrypted_api_key, virtual_model_custom_candidates.api_key_fingerprint, virtual_model_custom_candidates.credential_version, virtual_model_custom_candidates.auth_style, virtual_model_custom_candidates.upstream_model_id", VirtualModelSourceInternal).
 		Joins("LEFT JOIN virtual_model_internal_candidates ON virtual_model_internal_candidates.candidate_id = virtual_model_candidates.id AND virtual_model_candidates.source_type = ?", VirtualModelSourceInternal).
 		Joins("LEFT JOIN virtual_model_custom_candidates ON virtual_model_custom_candidates.candidate_id = virtual_model_candidates.id AND virtual_model_candidates.source_type = ?", VirtualModelSourceCustom).
 		Where("virtual_model_candidates.virtual_model_id = ? AND virtual_model_candidates.enabled = ?", virtualModelID, true).

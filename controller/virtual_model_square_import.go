@@ -202,10 +202,12 @@ func ImportGlobalVirtualModelFromSquare(c *gin.Context) {
 				TimeoutSeconds:     sourceCandidate.TimeoutSeconds,
 				HedgeThreshold:     sourceCandidate.HedgeThreshold,
 				HedgeFreezeSeconds: sourceCandidate.HedgeFreezeSeconds,
-				Importable:         true,
-				Version:            1,
-				CreatedTime:        common.GetTimestamp(),
-				UpdatedTime:        common.GetTimestamp(),
+				// 候选推理强度属于执行语义，导入时原样复制，保证导入副本的推理表现与广场一致喵。
+				ReasoningEffort: sourceCandidate.ReasoningEffort,
+				Importable:      true,
+				Version:         1,
+				CreatedTime:     common.GetTimestamp(),
+				UpdatedTime:     common.GetTimestamp(),
 			}
 			if createError := tx.Create(importedCandidate).Error; createError != nil {
 				return createError

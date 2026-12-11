@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/QuantumNous/new-api/common"
+	// constant 提供虚拟模型候选推理强度的上下文键名喵。
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
@@ -56,6 +59,49 @@ func ApplyReasoningModelSuffix(c *gin.Context, info *relaycommon.RelayInfo, outb
 	selected := originParsed
 	if upstream != origin {
 		selected, diagnostics = overlayMappedModelModifiers(selected, upstreamParsed, diagnostics)
+	}
+
+	// 候选级推理强度：虚拟模型候选命中时用候选等级覆盖请求，优先级高于模型名后缀与请求字段喵。
+	// 请求明确关闭思考时整段跳过，连后缀也不干预，保持客户端意图喵。
+	if candidateEffortValue := candidateReasoningEffortFromContext(c); candidateEffortValue != "" {
+		parsedCandidateEffort, candidateEffortError := reasoning.ParseEffort(candidateEffortValue)
+		// 喵~防御：候选等级非法或为 none 时忽略覆盖，只记一条诊断，绝不让请求失败喵。
+		if candidateEffortError != nil || parsedCandidateEffort == "" || parsedCandidateEffort == reasoning.EffortNone {
+			diagnostics = append(diagnostics, modelModifierDiagnostic(
+				"virtual_model_candidate_effort_ignored",
+				"thinking",
+				"virtual model candidate reasoning effort is not a valid level and was ignored",
+			))
+		} else if relaycommon.RequestDisablesThinking(info.Request) {
+			diagnostics = append(diagnostics, modelModifierDiagnostic(
+				"virtual_model_candidate_effort_skipped",
+				"thinking",
+				"the request explicitly disables thinking, so the candidate reasoning effort was not applied",
+			))
+		} else {
+			// 摘要可见性沿用请求里显式给出的意图，其它推理设置保持请求原样喵。
+			explicitIntent, explicitIntentError := explicitIntentFromRequest(info.Request)
+			// 喵~防御：请求意图解析失败时按未给出摘要偏好处理，只记一条诊断而不让请求失败喵。
+			if explicitIntentError != nil {
+				explicitIntent = reasoning.Intent{}
+				diagnostics = append(diagnostics, modelModifierDiagnostic(
+					"virtual_model_candidate_effort_request_intent_invalid",
+					"thinking",
+					"request reasoning fields could not be parsed; summary visibility was left unset",
+				))
+			}
+			selected.hasThinking = true
+			selected.intent = reasoning.Intent{
+				Mode:            reasoning.ModeEnabled,
+				Effort:          parsedCandidateEffort,
+				IncludeThoughts: explicitIntent.IncludeThoughts,
+			}
+			diagnostics = append(diagnostics, modelModifierDiagnostic(
+				"virtual_model_candidate_overrode_request",
+				"thinking",
+				fmt.Sprintf("virtual model candidate reasoning effort %q overrides the request", parsedCandidateEffort),
+			))
+		}
 	}
 
 	if selected.hasThinking {
@@ -118,6 +164,17 @@ func ApplyReasoningModelSuffix(c *gin.Context, info *relaycommon.RelayInfo, outb
 	}
 	info.RecordConversionDiagnostics(diagnosticContext, diagnostics)
 	return nil
+}
+
+// candidateReasoningEffortFromContext 读取虚拟模型候选激活时写入的推理强度等级喵。
+// 输入：Gin 上下文（可能为空）；输出：候选等级字符串，空串表示该候选没有配置覆盖喵。
+// 边界条件：上下文为空或键不存在时返回空串，调用方按「不覆盖」处理喵。
+func candidateReasoningEffortFromContext(c *gin.Context) string {
+	// 喵~防御：上下文为空时无法读取键，直接返回空串避免空指针喵。
+	if c == nil {
+		return ""
+	}
+	return common.GetContextKeyString(c, constant.ContextKeyVirtualModelReasoningEffort)
 }
 
 func parseRequestModelName(name string, opts *convmeta.Options) (parsedModelModifiers, error) {

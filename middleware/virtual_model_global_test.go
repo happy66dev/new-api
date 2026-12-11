@@ -117,6 +117,104 @@ func TestGlobalVirtualModelFreezeSharedAcrossCallers(t *testing.T) {
 	require.False(t, activated)
 }
 
+// TestActivateNextVirtualModelCandidateWritesReasoningEffort 验证候选激活时把候选推理强度写入上下文，并在无配置时清空喵。
+// 覆盖个人与全局虚拟模型、内部与自定义候选四种组合，确保设置不会跨候选泄漏喵。
+func TestActivateNextVirtualModelCandidateWritesReasoningEffort(t *testing.T) {
+	testDB := setupGlobalVirtualModelMiddlewareTest(t)
+
+	// 个人虚拟模型：内部候选配置 high，用来验证等级写入上下文喵。
+	personalModel := &model.VirtualModel{OwnerUserID: 7, NormalizedName: "personal-effort", DisplayName: "personal-effort", Enabled: true}
+	require.NoError(t, testDB.Create(personalModel).Error)
+	personalConfiguredCandidate := &model.VirtualModelCandidate{VirtualModelID: personalModel.ID, StableOrder: 0, SourceType: model.VirtualModelSourceInternal, Enabled: true, ReasoningEffort: "high"}
+	require.NoError(t, testDB.Create(personalConfiguredCandidate).Error)
+	require.NoError(t, testDB.Create(&model.VirtualModelInternalCandidate{CandidateID: personalConfiguredCandidate.ID, GroupName: "default", RealModelName: "gpt-personal-effort"}).Error)
+
+	personalCtx, _ := newGlobalVirtualModelRequestContext("virtual/personal-effort", 7, map[string]string{"default": "默认分组"})
+	personalExecutionState := newVirtualModelExecutionStateForTest(t, personalModel.ID, personalModel.OwnerUserID)
+	// 候选激活前会把请求体恢复成原始 JSON，因此这里提供一份合法的原始请求体喵。
+	personalExecutionState.originalRequestBody = []byte(`{"model":"virtual/personal-effort","messages":[{"role":"user","content":"hi"}]}`)
+	// 激活前把执行状态挂进上下文，让候选激活路径按个人模型语义判定喵。
+	common.SetContextKey(personalCtx, constant.ContextKeyVirtualModelExecutionState, personalExecutionState)
+	require.True(t, activateNextVirtualModelCandidate(personalCtx, personalExecutionState))
+	// 个人模型的内部候选必须把配置的等级写入上下文喵。
+	require.Equal(t, "high", common.GetContextKeyString(personalCtx, constant.ContextKeyVirtualModelReasoningEffort))
+
+	// 喵~防御：自定义候选会尝试解密凭据并发起上游调用，测试里先把系统总开关关掉，
+	// 让激活路径把它当作不可用候选跳过，避免真实外发请求喵。
+	originalUserUpstreamOption, hadUserUpstreamOption := common.OptionMap[model.UserUpstreamEnabledKey]
+	common.OptionMap[model.UserUpstreamEnabledKey] = "false"
+	t.Cleanup(func() {
+		if hadUserUpstreamOption {
+			common.OptionMap[model.UserUpstreamEnabledKey] = originalUserUpstreamOption
+			return
+		}
+		delete(common.OptionMap, model.UserUpstreamEnabledKey)
+	})
+	// 个人虚拟模型加一个自定义候选：开关关闭时它会被跳过，因此永远拿不到自己的等级写入机会喵。
+	personalCustomModel := &model.VirtualModel{OwnerUserID: 7, NormalizedName: "personal-custom-effort", DisplayName: "personal-custom-effort", Enabled: true}
+	require.NoError(t, testDB.Create(personalCustomModel).Error)
+	personalCustomCandidate := &model.VirtualModelCandidate{VirtualModelID: personalCustomModel.ID, StableOrder: 0, SourceType: model.VirtualModelSourceCustom, Enabled: true, ReasoningEffort: "low"}
+	require.NoError(t, testDB.Create(personalCustomCandidate).Error)
+	require.NoError(t, testDB.Create(&model.VirtualModelCustomCandidate{CandidateID: personalCustomCandidate.ID, EncryptedBaseURL: "enc-base", EncryptedAPIKey: "enc-key", RealModelName: "custom-effort", AuthStyle: model.VirtualModelAuthBearer}).Error)
+
+	personalCustomCtx, _ := newGlobalVirtualModelRequestContext("virtual/personal-custom-effort", 7, map[string]string{"default": "默认分组"})
+	// 预置上一请求遗留的等级，验证被跳过的候选不会把旧值改成自己的等级喵。
+	common.SetContextKey(personalCustomCtx, constant.ContextKeyVirtualModelReasoningEffort, "high")
+	personalCustomState := newVirtualModelExecutionStateForTest(t, personalCustomModel.ID, personalCustomModel.OwnerUserID)
+	personalCustomState.originalRequestBody = []byte(`{"model":"virtual/personal-custom-effort","messages":[{"role":"user","content":"hi"}]}`)
+	common.SetContextKey(personalCustomCtx, constant.ContextKeyVirtualModelExecutionState, personalCustomState)
+	require.False(t, activateNextVirtualModelCandidate(personalCustomCtx, personalCustomState))
+	require.Equal(t, "high", common.GetContextKeyString(personalCustomCtx, constant.ContextKeyVirtualModelReasoningEffort))
+
+	// 全局虚拟模型：第一个内部候选不配置等级，用来验证上一条设置被清空喵。
+	globalModel := &model.VirtualModel{OwnerUserID: model.GlobalVirtualModelOwnerID, NormalizedName: "global-effort", DisplayName: "global-effort", Enabled: true, SquareGroups: `["default"]`}
+	require.NoError(t, testDB.Create(globalModel).Error)
+	globalPlainCandidate := &model.VirtualModelCandidate{VirtualModelID: globalModel.ID, StableOrder: 0, SourceType: model.VirtualModelSourceInternal, Enabled: true}
+	require.NoError(t, testDB.Create(globalPlainCandidate).Error)
+	require.NoError(t, testDB.Create(&model.VirtualModelInternalCandidate{CandidateID: globalPlainCandidate.ID, GroupName: "default", RealModelName: "gpt-global-plain"}).Error)
+	globalConfiguredCandidate := &model.VirtualModelCandidate{VirtualModelID: globalModel.ID, StableOrder: 1, SourceType: model.VirtualModelSourceInternal, Enabled: true, ReasoningEffort: "max"}
+	require.NoError(t, testDB.Create(globalConfiguredCandidate).Error)
+	require.NoError(t, testDB.Create(&model.VirtualModelInternalCandidate{CandidateID: globalConfiguredCandidate.ID, GroupName: "default", RealModelName: "gpt-global-effort"}).Error)
+
+	globalCtx, _ := newGlobalVirtualModelRequestContext("virtual/global-effort", 8, map[string]string{"default": "默认分组"})
+	// 预置上一请求遗留的等级，模拟同一上下文复用时的泄漏场景喵。
+	common.SetContextKey(globalCtx, constant.ContextKeyVirtualModelReasoningEffort, "high")
+	globalExecutionState := newVirtualModelExecutionStateForTest(t, globalModel.ID, globalModel.OwnerUserID)
+	// 全局候选激活同样需要原始请求体，否则激活会因无法恢复请求而中断喵。
+	globalExecutionState.originalRequestBody = []byte(`{"model":"virtual/global-effort","messages":[{"role":"user","content":"hi"}]}`)
+	// 全局模型同样需要执行状态挂进上下文，候选激活才会按全局语义放宽权限喵。
+	common.SetContextKey(globalCtx, constant.ContextKeyVirtualModelExecutionState, globalExecutionState)
+	require.True(t, activateNextVirtualModelCandidate(globalCtx, globalExecutionState))
+	// 全局模型的候选没有配置等级时必须清空，不能沿用上一个候选的设置喵。
+	require.Empty(t, common.GetContextKeyString(globalCtx, constant.ContextKeyVirtualModelReasoningEffort))
+
+	// 继续推进到下一个全局候选，配置的等级必须写入上下文喵。
+	require.True(t, activateNextVirtualModelCandidate(globalCtx, globalExecutionState))
+	require.Equal(t, "max", common.GetContextKeyString(globalCtx, constant.ContextKeyVirtualModelReasoningEffort))
+}
+
+// newVirtualModelExecutionStateForTest 按模型编号构造可被 activateNextVirtualModelCandidate 使用的执行状态喵。
+// 输入：测试对象、虚拟模型编号与模型属主编号；输出：已装载候选快照与必要映射的执行状态喵。
+func newVirtualModelExecutionStateForTest(t *testing.T, virtualModelID int, ownerUserID int) *virtualModelExecutionState {
+	t.Helper()
+	executionSnapshot, snapshotError := model.GetVirtualModelExecutionSnapshot(virtualModelID)
+	require.NoError(t, snapshotError)
+	require.NotNil(t, executionSnapshot)
+	return &virtualModelExecutionState{
+		virtualModelID: virtualModelID,
+		ownerUserID:    ownerUserID,
+		// 候选激活会把真实模型与分组写回该请求对象，夹具必须提供它，否则激活会按无效请求中止喵。
+		modelRequest:                    &ModelRequest{Model: "virtual/effort-fixture"},
+		executionSnapshot:               executionSnapshot,
+		currentCandidateIndex:           -1,
+		skippedCandidateIDs:             map[int]bool{},
+		manualFrozenCandidateIDs:        map[int]bool{},
+		groupAccessSkippedCandidateIDs:  map[int]bool{},
+		internalFreezeStatesByCandidate: map[int]model.VirtualModelInternalFreezeState{},
+		automaticFreezeStatesByIdentity: map[string]model.VirtualModelCustomFreezeState{},
+	}
+}
+
 // TestActivateNextVirtualModelCandidateHonorsCandidateCrossGroupSwitch 验证候选级跨权限开关的开启与关闭行为喵。
 func TestActivateNextVirtualModelCandidateHonorsCandidateCrossGroupSwitch(t *testing.T) {
 	testDB := setupGlobalVirtualModelMiddlewareTest(t)

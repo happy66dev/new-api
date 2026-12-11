@@ -38,6 +38,10 @@ type globalVirtualModelSquareCandidate struct {
 	UnhittableReason string `json:"unhittable_reason,omitempty"`
 	// Importable 标记该候选是否允许被导入喵。
 	Importable bool `json:"importable"`
+	// ReasoningEffort 是候选配置的推理强度等级，空串表示该候选不覆盖请求喵。
+	ReasoningEffort string `json:"reasoning_effort"`
+	// ReasoningEffortMasked 标记推理强度是否因脱敏而对当前查看者隐藏，供前端区分「不覆盖」与「已隐藏」喵。
+	ReasoningEffortMasked bool `json:"reasoning_effort_masked"`
 	// Masked 标记该候选是否有元素被脱敏喵。
 	Masked bool `json:"masked"`
 	// Price 是候选价格；自定义候选不计费时为 nil，被脱敏时也为 nil喵。
@@ -493,6 +497,8 @@ func buildGlobalVirtualModelSquareCandidates(c *gin.Context, virtualModel *model
 			Hittable:     true,
 			Masked:       false,
 			FailureRules: []globalVirtualModelSquareFailureRule{},
+			// 候选推理强度如实展示，是否对普通用户隐藏由下面的脱敏逻辑决定喵。
+			ReasoningEffort: storedCandidate.ReasoningEffort,
 		}
 		var candidateKey string
 		var autoFrozenUntil int64
@@ -792,6 +798,11 @@ func applyGlobalVirtualModelCandidateMask(squareCandidate *globalVirtualModelSqu
 			squareCandidate.FailureCount = nil
 		case model.VirtualModelMaskFailureRules:
 			squareCandidate.FailureRules = nil
+		case model.VirtualModelMaskReasoningEffort:
+			// 推理强度被隐藏时置空，避免通过等级反推上游模型能力喵。
+			squareCandidate.ReasoningEffort = ""
+			// 单独标记推理强度被隐藏，前端据此区分「不覆盖」与「已隐藏」喵。
+			squareCandidate.ReasoningEffortMasked = true
 		}
 	}
 }

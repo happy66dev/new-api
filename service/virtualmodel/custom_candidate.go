@@ -17,8 +17,13 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	// constant 提供虚拟模型候选推理强度的上下文键名喵。
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	// reasoning 提供等级解析，用于在改写前拒绝非法等级喵。
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	relaykitypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -498,6 +503,27 @@ func ExecuteCustomCandidate(c *gin.Context, input CustomCandidateExecutionInput)
 	return &CustomCandidateExecutionResult{Usage: canonicalizeUpstreamUsage(c, usage), TtftMs: ttftMs}
 }
 
+// detectCustomCandidateRelayFormat 按请求体形状推断自定义候选的协议格式喵。
+// 输入：已改写模型名的请求体；输出：推断出的协议格式，无法判断时按 OpenAI Chat 处理喵。
+// 边界条件：优先识别 Gemini（generationConfig / contents）与 Claude（thinking / output_config / anthropic_version），
+// 再识别 Responses（input + reasoning），其余一律按 OpenAI Chat 处理喵。
+func detectCustomCandidateRelayFormat(requestBody []byte) relaykitypes.RelayFormat {
+	// Gemini 请求用 generationConfig 或 contents 表达内容与生成参数喵。
+	if gjson.GetBytes(requestBody, "generationConfig").Exists() || gjson.GetBytes(requestBody, "contents").Exists() {
+		return relaykitypes.RelayFormatGemini
+	}
+	// Claude 请求带 thinking 对象、output_config 或 anthropic_version 头字段喵。
+	if gjson.GetBytes(requestBody, "thinking").Exists() || gjson.GetBytes(requestBody, "output_config").Exists() || gjson.GetBytes(requestBody, "anthropic_version").Exists() {
+		return relaykitypes.RelayFormatClaude
+	}
+	// Responses 请求同时带 input 与 reasoning，OpenAI Chat 只有 messages喵。
+	if gjson.GetBytes(requestBody, "input").Exists() && gjson.GetBytes(requestBody, "reasoning").Exists() {
+		return relaykitypes.RelayFormatOpenAIResponses
+	}
+	// 其余请求体按 OpenAI Chat 兼容协议处理喵。
+	return relaykitypes.RelayFormatOpenAI
+}
+
 // rewrittenCustomRequestBody 读取可复用 JSON 请求并改写 model 字段与配置的请求字段替换喵。
 // fieldReplacements 是字段路径 → 旧值→新值映射表 JSON；路径以 messages 开头的对话内容一律不替换喵。
 func rewrittenCustomRequestBody(c *gin.Context, realModelName string, fieldReplacements string) ([]byte, error) {
@@ -520,6 +546,26 @@ func rewrittenCustomRequestBody(c *gin.Context, realModelName string, fieldRepla
 	rewrittenBody, rewriteError := sjson.SetBytes(requestBody, "model", realModelName)
 	if rewriteError != nil {
 		return nil, rewriteError
+	}
+	// 候选级推理强度：在模型名改写之后、字段替换之前覆盖推理强度，保证候选设置优先于请求字段喵。
+	candidateReasoningEffort := common.GetContextKeyString(c, constant.ContextKeyVirtualModelReasoningEffort)
+	if strings.TrimSpace(candidateReasoningEffort) != "" {
+		parsedCandidateEffort, candidateEffortError := reasoning.ParseEffort(candidateReasoningEffort)
+		// 喵~防御：等级非法或为 none 时不覆盖，保持请求体原样喵。
+		if candidateEffortError == nil && parsedCandidateEffort != "" && parsedCandidateEffort != reasoning.EffortNone {
+			// 自定义候选没有 RelayInfo，协议按请求体形状判断，模型用候选的真实模型名喵。
+			overriddenBody, overridden := relaycommon.ApplyVirtualModelReasoningEffortToJSON(
+				rewrittenBody,
+				detectCustomCandidateRelayFormat(rewrittenBody),
+				realModelName,
+				parsedCandidateEffort,
+				0,
+			)
+			// 喵~防御：改写失败时保持原请求体，绝不下发半成品喵。
+			if overridden {
+				rewrittenBody = overriddenBody
+			}
+		}
 	}
 	// 字段值映射表：只替换请求参数标量，绝不触碰 messages 对话内容喵。
 	replacementMap, parseError := parseFieldReplacements(fieldReplacements)

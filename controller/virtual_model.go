@@ -11,6 +11,8 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	// reasoning 提供候选推理强度等级的统一解析，保证与模型名后缀使用同一套枚举喵。
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	virtualmodelservice "github.com/QuantumNous/new-api/service/virtualmodel"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -61,6 +63,9 @@ type virtualModelCandidateInput struct {
 	MaskFields []model.VirtualModelMaskField `json:"mask_fields"`
 	// Importable 标记候选是否允许被导入，仅全局虚拟模型可配置；省略时保持候选既有值喵。
 	Importable *bool `json:"importable,omitempty"`
+	// ReasoningEffort 是候选级推理强度等级，空串表示不覆盖请求；省略时保持候选既有值喵。
+	// 喵~防御：用指针区分「没传」与「传了空串」——省略表示保持既有配置，显式传空串才是清空覆盖喵。
+	ReasoningEffort *string `json:"reasoning_effort,omitempty"`
 	// 喵~防御：FailureRules 必须使用真实模型类型而不是 DTO，否则 GORM 会按结构体名生成 virtual_model_failure_rule_inputs 表名导致查询报 no such table。
 	FailureRules []model.VirtualModelFailureRule `json:"failure_rules,omitempty"`
 }
@@ -248,6 +253,9 @@ func buildVirtualModelResponse(virtualModel *model.VirtualModel) (*virtualModelR
 		// 候选级全局设置回填：导入开关用指针承载，脱敏配置解析失败时按空列表返回而不是阻断读取喵。
 		candidateImportable := candidate.Importable
 		candidateResponse.Importable = &candidateImportable
+		// 候选推理强度同样用指针回填，保证控制面能区分「未配置」与「配置了空串」喵。
+		candidateReasoningEffort := candidate.ReasoningEffort
+		candidateResponse.ReasoningEffort = &candidateReasoningEffort
 		candidateResponse.AllowCrossGroupCall = candidate.AllowCrossGroupCall
 		if parsedMaskFields, parseMaskError := model.ParseVirtualModelMaskFields(candidate.MaskFields); parseMaskError == nil {
 			candidateResponse.MaskFields = parsedMaskFields
@@ -714,6 +722,38 @@ func applyVirtualModelCandidateHedgeInput(candidate *model.VirtualModelCandidate
 	}
 }
 
+// applyVirtualModelCandidateReasoningEffortInput 用请求里的候选推理强度覆盖候选，省略时保持候选原值喵。
+// 输入：候选实体（就地修改）与候选请求；输出：等级非法时的错误喵。
+// 边界条件：ReasoningEffort 为 nil 表示调用方没提交该字段，必须保留候选已存的等级；
+// 显式传空串表示清空覆盖，交回给请求自身的推理设置喵。
+func applyVirtualModelCandidateReasoningEffortInput(candidate *model.VirtualModelCandidate, candidateInput virtualModelCandidateInput) error {
+	// 喵~防御：候选为空时直接返回，避免空指针写入喵。
+	if candidate == nil {
+		return nil
+	}
+	// 喵~防御：请求省略该字段时保持既有等级，避免候选链编辑器每次保存都把推理强度静默清空喵。
+	if candidateInput.ReasoningEffort == nil {
+		return nil
+	}
+	trimmedEffort := strings.TrimSpace(*candidateInput.ReasoningEffort)
+	// 空串表示不覆盖请求，写入空值即可喵。
+	if trimmedEffort == "" {
+		candidate.ReasoningEffort = ""
+		return nil
+	}
+	parsedEffort, parseError := reasoning.ParseEffort(trimmedEffort)
+	// 喵~防御：解析失败说明等级不在枚举内，返回中性中文提示而不回显原始输入喵。
+	if parseError != nil {
+		return errors.New("虚拟模型候选推理强度无效，只支持 minimal、low、medium、high、xhigh、max")
+	}
+	// 喵~防御：none 表示关闭思考，与「覆盖推理强度」语义冲突，一律拒绝保存喵。
+	if parsedEffort == reasoning.EffortNone {
+		return errors.New("虚拟模型候选推理强度不支持 none，请留空表示不覆盖")
+	}
+	candidate.ReasoningEffort = string(parsedEffort)
+	return nil
+}
+
 // applyVirtualModelCandidateGlobalInput 把全局虚拟模型专属的候选级设置写入候选喵。
 // 输入：候选实体（就地修改）与候选请求；输出：脱敏元素编码失败时的错误喵。
 // 边界条件：个人虚拟模型不调用本函数，因此这些设置不会影响既有个人模型行为喵。
@@ -761,6 +801,10 @@ func createVirtualModelCandidateWithConfig(tx *gorm.DB, virtualModelID int, stab
 	candidate := &model.VirtualModelCandidate{VirtualModelID: virtualModelID, StableOrder: stableOrder, SourceType: candidateInput.SourceType, Enabled: candidateInput.Enabled, MaxRetries: candidateInput.MaxRetries, TimeoutSeconds: candidateInput.TimeoutSeconds, Version: 1, CreatedTime: common.GetTimestamp(), UpdatedTime: common.GetTimestamp()}
 	// 新建候选没有既有避险配置，只有请求显式提供时才写入，省略即保持默认关闭喵。
 	applyVirtualModelCandidateHedgeInput(candidate, candidateInput)
+	// 候选推理强度个人模型与全局模型都支持，省略时保持既有值（新建即空表示不覆盖）喵。
+	if reasoningEffortError := applyVirtualModelCandidateReasoningEffortInput(candidate, candidateInput); reasoningEffortError != nil {
+		return reasoningEffortError
+	}
 	// 全局虚拟模型才允许写入候选级跨权限、脱敏与导入开关，个人模型保持既有行为喵。
 	if applyGlobalSettings {
 		if globalInputError := applyVirtualModelCandidateGlobalInput(candidate, candidateInput); globalInputError != nil {
@@ -797,6 +841,10 @@ func updateVirtualModelCandidateWithConfig(tx *gorm.DB, candidate *model.Virtual
 	// 喵~防御：候选链保存不管理自动避险，请求省略避险字段时必须保持既有配置，
 	// 否则调用链编辑器每次保存都会把失败规则抽屉里配好的避险阈值静默清零喵。
 	applyVirtualModelCandidateHedgeInput(candidate, candidateInput)
+	// 候选推理强度省略时保持既有配置，显式空串才清空覆盖喵。
+	if reasoningEffortError := applyVirtualModelCandidateReasoningEffortInput(candidate, candidateInput); reasoningEffortError != nil {
+		return reasoningEffortError
+	}
 	// 全局虚拟模型才允许更新候选级跨权限、脱敏与导入开关，个人模型保持既有值喵。
 	if applyGlobalSettings {
 		if globalInputError := applyVirtualModelCandidateGlobalInput(candidate, candidateInput); globalInputError != nil {
@@ -809,7 +857,8 @@ func updateVirtualModelCandidateWithConfig(tx *gorm.DB, candidate *model.Virtual
 		return err
 	}
 	// 更新列按作用域决定：个人模型绝不触碰全局专属列，避免旧客户端把候选级设置清零喵。
-	selectedColumns := []string{"stable_order", "enabled", "max_retries", "timeout_seconds", "hedge_threshold", "hedge_freeze_seconds", "version", "updated_time"}
+	// 候选推理强度个人与全局模型都支持，因此始终在更新列里喵。
+	selectedColumns := []string{"stable_order", "enabled", "max_retries", "timeout_seconds", "hedge_threshold", "hedge_freeze_seconds", "reasoning_effort", "version", "updated_time"}
 	if applyGlobalSettings {
 		selectedColumns = append(selectedColumns, "allow_cross_group_call", "mask_fields", "importable")
 	}

@@ -1196,6 +1196,8 @@ func activateNextVirtualModelCandidate(c *gin.Context, executionState *virtualMo
 		// 候选序号 = 链上位置（1 起），供日志渠道字段展示「候选n」喵。
 		candidateSeq := candidateIndex + 1
 		common.SetContextKey(c, constant.ContextKeyVirtualCandidateSeq, candidateSeq)
+		// 候选级推理强度：每次激活都整体覆盖写入，候选没配置时写空串，避免上一个候选的设置泄漏到下一个候选喵。
+		common.SetContextKey(c, constant.ContextKeyVirtualModelReasoningEffort, candidateSnapshot.ReasoningEffort)
 		// 活跃请求注册：首个候选激活时进入注册表，候选切换时更新当前调用链喵。
 		executionState.inflightRequestID = TrackVirtualModelCandidateInflight(int64(executionState.virtualModelID), executionState.virtualModelName, executionState.inflightRequestID, candidateSeq, candidateSnapshot.RealModelName)
 		if candidateSnapshot.SourceType == model.VirtualModelSourceInternal {
