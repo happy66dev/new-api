@@ -26,6 +26,9 @@ const (
 	ContextKeyVirtualCandidateSeq ContextKey = "virtual_model_candidate_seq"
 	// ContextKeyVirtualCandidateAttempts 保存本次请求全部候选尝试的可审计摘要，供最终日志落库喵。
 	ContextKeyVirtualCandidateAttempts ContextKey = "virtual_model_candidate_attempts"
+	// ContextKeyVirtualCandidateGroup 保存当前激活的内部候选目标分组名，供个人虚拟模型日志的候选尝试记录展示分组喵。
+	// 每次候选激活都会整体覆盖写入，非内部候选、全局虚拟模型与自定义候选一律写入空串，避免上一个候选的分组残留喵。
+	ContextKeyVirtualCandidateGroup ContextKey = "virtual_model_candidate_group"
 	// ContextKeyVirtualModelSuccessUsage 保存内部候选成功结算后的 usage，供虚拟模型整体/候选状态探测填充 token 喵。
 	ContextKeyVirtualModelSuccessUsage ContextKey = "virtual_model_success_usage"
 	// ContextKeyVirtualModelFirstWriteAt 记录虚拟模型 custom/user-xxx 候选首次向客户端写响应的时刻，供请求级首字统计喵。

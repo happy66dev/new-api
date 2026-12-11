@@ -76,6 +76,45 @@ func TestRecordConsumeLogVirtualModelType(t *testing.T) {
 	// 缓存读写必须随候选尝试落库，否则详情页看不到缓存用量喵。
 	require.Equal(t, float64(40), internalSuccess["cached_tokens"])
 	require.Equal(t, float64(10), internalSuccess["cache_creation_tokens"])
+	// 夹具没有写入候选分组键，成功尝试记录不得凭空出现分组名喵。
+	_, hasGroupName := internalSuccess["group_name"]
+	assert.False(t, hasGroupName)
+}
+
+// TestAppendVirtualModelSuccessAttemptGroupName 验证个人虚拟模型内部候选的成功尝试记录携带显示分组名喵。
+// 输入：带候选分组键的请求上下文；输出：落库日志里 candidates 末尾记录的 group_name 等于该分组喵。
+// 边界条件：未写分组键时该字段必须被省略，历史日志与全局虚拟模型的日志形态保持不变喵。
+func TestAppendVirtualModelSuccessAttemptGroupName(t *testing.T) {
+	// 清空日志表保证断言独立喵。
+	require.NoError(t, LOG_DB.Exec("DELETE FROM logs").Error)
+
+	ctx := newVirtualLogTestContext(t)
+	attempts := make([]VirtualModelCandidateAttemptRecord, 0, 1)
+	common.SetContextKey(ctx, constant.ContextKeyVirtualCandidateAttempts, &attempts)
+	// 模拟个人虚拟模型的内部候选激活时写入的目标分组喵。
+	common.SetContextKey(ctx, constant.ContextKeyVirtualCandidateGroup, "vip")
+
+	RecordConsumeLog(ctx, 7, RecordConsumeLogParams{
+		ChannelId:    99,
+		ModelName:    "gpt-4o",
+		Quota:        300,
+		Group:        "default",
+		Other:        logOtherForTest(map[string]interface{}{}),
+		UseTimeMs:    800,
+		FirstByteMs:  120,
+		PromptTokens: 10,
+	})
+
+	var log Log
+	require.NoError(t, LOG_DB.Last(&log).Error)
+	var parsedOther map[string]interface{}
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &parsedOther))
+	candidates, hasCandidates := parsedOther["candidates"].([]interface{})
+	require.True(t, hasCandidates, "candidates should be injected into other")
+	require.NotEmpty(t, candidates)
+	// 成功尝试必须带上候选目标分组名，前端据此把 internal 换成显示分组喵。
+	successAttempt := candidates[len(candidates)-1].(map[string]interface{})
+	assert.Equal(t, "vip", successAttempt["group_name"])
 }
 
 // TestRecordVirtualModelLogType 验证 RecordVirtualModelLog 固定写 type=9 喵。

@@ -435,6 +435,8 @@ func appendVirtualModelSuccessAttempt(c *gin.Context, candidateModelName string,
 		// 缓存读写随候选尝试落库，详情页才能按候选展示缓存命中与写入喵。
 		CachedTokens:        cachedTokens,
 		CacheCreationTokens: cacheCreationTokens,
+		// 个人虚拟模型的内部候选带上目标分组名，前端据此把 internal 换成显示分组；全局模型与自定义候选为空喵。
+		GroupName: common.GetContextKeyString(c, constant.ContextKeyVirtualCandidateGroup),
 	})
 }
 

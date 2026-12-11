@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -282,4 +283,53 @@ func TestAppendVirtualModelCandidateAttemptCapsErrorBody(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, attempts[69].StatusCode)
 	require.Equal(t, "upstream_server_error", attempts[69].ErrorMessage)
 	require.NotEmpty(t, attempts[0].ErrorBody)
+}
+
+// TestAdvanceVirtualModelAfterNativeFailureRecordsCandidateGroup 验证内部候选失败尝试记录的显示分组名规则喵。
+// 输入：个人虚拟模型与全局虚拟模型的两种执行状态；输出：只有个人模型的内部候选尝试记录带 group_name喵。
+// 边界条件：上下文没有候选分组键时记录必须为空，历史日志与全局模型日志形态保持不变喵。
+func TestAdvanceVirtualModelAfterNativeFailureRecordsCandidateGroup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// 中间件测试库没有 TestMain，为冻结与失败计数断言临时准备独立数据库喵。
+	testDB, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	oldDB := model.DB
+	model.DB = testDB
+	t.Cleanup(func() { model.DB = oldDB })
+	require.NoError(t, testDB.AutoMigrate(&model.VirtualModelInternalFreezeState{}))
+
+	// passthrough 规则让失败尝试记录追加后立即返回，便于直接断言记录内容喵。
+	passthroughRules := map[int][]model.VirtualModelFailureRule{
+		71: {{HTTPStatus: http.StatusServiceUnavailable, Action: model.VirtualModelActionPassthrough}},
+	}
+
+	// 个人虚拟模型：候选激活时已写入分组键，失败记录必须带上该分组喵。
+	personalState := newNativeFailureTestState(passthroughRules)
+	personalCtx := newNativeFailureTestContext(personalState)
+	personalAttempts := make([]model.VirtualModelCandidateAttemptRecord, 0, 2)
+	common.SetContextKey(personalCtx, constant.ContextKeyVirtualCandidateAttempts, &personalAttempts)
+	common.SetContextKey(personalCtx, constant.ContextKeyVirtualCandidateGroup, "vip")
+	AdvanceVirtualModelAfterNativeFailure(personalCtx, newNativeFailureTestError())
+	require.Len(t, personalAttempts, 1)
+	assert.Equal(t, "vip", personalAttempts[0].GroupName)
+
+	// 全局虚拟模型：属主为系统级 0，即使上下文残留分组键也必须写空串，避免跨权限泄露分组名喵。
+	globalState := newNativeFailureTestState(passthroughRules)
+	globalState.ownerUserID = model.GlobalVirtualModelOwnerID
+	globalCtx := newNativeFailureTestContext(globalState)
+	globalAttempts := make([]model.VirtualModelCandidateAttemptRecord, 0, 2)
+	common.SetContextKey(globalCtx, constant.ContextKeyVirtualCandidateAttempts, &globalAttempts)
+	common.SetContextKey(globalCtx, constant.ContextKeyVirtualCandidateGroup, "vip")
+	AdvanceVirtualModelAfterNativeFailure(globalCtx, newNativeFailureTestError())
+	require.Len(t, globalAttempts, 1)
+	assert.Empty(t, globalAttempts[0].GroupName)
+
+	// 个人虚拟模型但没有候选分组键（例如自定义候选）：记录同样必须为空喵。
+	plainState := newNativeFailureTestState(passthroughRules)
+	plainCtx := newNativeFailureTestContext(plainState)
+	plainAttempts := make([]model.VirtualModelCandidateAttemptRecord, 0, 2)
+	common.SetContextKey(plainCtx, constant.ContextKeyVirtualCandidateAttempts, &plainAttempts)
+	AdvanceVirtualModelAfterNativeFailure(plainCtx, newNativeFailureTestError())
+	require.Len(t, plainAttempts, 1)
+	assert.Empty(t, plainAttempts[0].GroupName)
 }
