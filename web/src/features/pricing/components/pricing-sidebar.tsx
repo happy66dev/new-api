@@ -49,10 +49,20 @@ type FilterOption = {
   icon?: ReactNode
 }
 
+type FilterCategory = {
+  /** 分类标题，直接展示给用户喵。 */
+  title: string
+  /** 该分类下包含的筛选项，例如同一分类里的多个分组喵。 */
+  options: FilterOption[]
+}
+
 type FilterSectionProps = {
+  /** 分类标题与它包含的筛选项，用于把分组按分类折叠展示喵。 */
   title: string
   value: string
   options: FilterOption[]
+  /** 需要按分类折叠展示的额外选项分组，未分类选项仍由 options 平铺在最前面喵。 */
+  categories?: FilterCategory[]
   onChange: (value: string) => void
 }
 
@@ -70,6 +80,8 @@ export interface PricingSidebarProps {
   vendors: PricingVendor[]
   groups: string[]
   groupRatios?: Record<string, number>
+  /** 分组分类映射：键为分组名、值为分类名，未配置分类的分组平铺展示喵。 */
+  groupCategories?: Record<string, string>
   tags: string[]
   models: PricingModel[]
   hasActiveFilters: boolean
@@ -127,6 +139,27 @@ function FilterChip(props: {
   )
 }
 
+// FilterChipList 负责把一组筛选项渲染成可换行的标签按钮列表，供平铺与分类折叠共用喵。
+function FilterChipList(props: {
+  options: FilterOption[]
+  value: string
+  onChange: (value: string) => void
+  className?: string
+}) {
+  return (
+    <div className={cn('flex flex-wrap gap-1.5', props.className)}>
+      {props.options.map((option) => (
+        <FilterChip
+          key={option.value}
+          option={option}
+          active={props.value === option.value}
+          onClick={() => props.onChange(option.value)}
+        />
+      ))}
+    </div>
+  )
+}
+
 function FilterSection(props: FilterSectionProps) {
   return (
     <Collapsible
@@ -140,16 +173,32 @@ function FilterSection(props: FilterSectionProps) {
         <ChevronDown className='text-muted-foreground size-4 transition-transform group-data-[panel-open]:rotate-180' />
       </CollapsibleTrigger>
       <CollapsibleContent>
-        <div className='flex flex-wrap gap-1.5'>
-          {props.options.map((option) => (
-            <FilterChip
-              key={option.value}
-              option={option}
-              active={props.value === option.value}
-              onClick={() => props.onChange(option.value)}
-            />
-          ))}
-        </div>
+        {/* 先渲染未分类的筛选项，保证未分类分组固定排在最前面喵。 */}
+        <FilterChipList
+          options={props.options}
+          value={props.value}
+          onChange={props.onChange}
+        />
+        {/* 再按分类渲染可折叠的筛选项分组，分类之间顺序与管理员配置的展示顺序一致喵。 */}
+        {props.categories?.map((category) => (
+          <Collapsible key={category.title} defaultOpen className='mt-2.5'>
+            <CollapsibleTrigger className='group text-muted-foreground flex w-full items-center gap-1 py-1 text-left text-xs font-medium'>
+              {/* 分类标题前的展开箭头，展开时旋转到朝下喵。 */}
+              <ChevronDown className='size-3.5 -rotate-90 transition-transform group-data-[panel-open]:rotate-0' />
+              {/* 分类标题文本，过长时截断避免撑破侧栏喵。 */}
+              <span className='truncate'>{category.title}</span>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              {/* 分类内部的分组标签，顶部留一点间距与标题分开喵。 */}
+              <FilterChipList
+                options={category.options}
+                value={props.value}
+                onChange={props.onChange}
+                className='pt-1'
+              />
+            </CollapsibleContent>
+          </Collapsible>
+        ))}
       </CollapsibleContent>
     </Collapsible>
   )
@@ -184,13 +233,36 @@ export function PricingSidebar(props: PricingSidebarProps) {
       value: FILTER_ALL,
       label: t('All Groups'),
     },
-    ...props.groups.map((group) => ({
+  ]
+  // 按分类名归集分组选项，键为分类名、值为该分类下的筛选项列表喵。
+  const categorizedGroups = new Map<string, FilterOption[]>()
+  // 逐个分组判断它是否配置了分类，未配置的继续平铺展示喵。
+  for (const group of props.groups) {
+    // 组装该分组的筛选项，保留本地化的共享分组译名与倍率后缀喵。
+    const option: FilterOption = {
       value: group,
       // 用户共享分组下拉显示本地化译名，其余分组显示原始分组名喵。
       label: group === 'user-shared' ? t('User Shared') : group,
       suffix: formatGroupRatio(props.groupRatios?.[group]),
-    })),
-  ]
+    }
+    // 读取后端下发的分组分类，未配置时为空喵。
+    const category = props.groupCategories?.[group]
+    // 喵~防御：分类名为空（或后端未下发）时归入平铺列表，避免出现空标题分组喵。
+    if (!category) {
+      groupOptions.push(option)
+    } else {
+      // 把分组追加到对应分类下，保持后端下发的分组顺序喵。
+      categorizedGroups.set(category, [
+        ...(categorizedGroups.get(category) ?? []),
+        option,
+      ])
+    }
+  }
+  // 把分类映射转换成可渲染的数组，Map 保留插入顺序即分类首次出现的顺序喵。
+  const groupCategorySections: FilterCategory[] = Array.from(
+    categorizedGroups,
+    ([title, options]) => ({ title, options })
+  )
 
   const quotaOptions: FilterOption[] = [
     {
@@ -289,6 +361,8 @@ export function PricingSidebar(props: PricingSidebarProps) {
           title={t('Groups')}
           value={props.groupFilter}
           options={groupOptions}
+          // 分类分组作为折叠区块渲染在平铺选项之后喵。
+          categories={groupCategorySections}
           onChange={props.onGroupChange}
         />
         <FilterSection

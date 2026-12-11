@@ -80,6 +80,8 @@ export function usePricingData(enabled = true) {
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? [],
     modelSquareGroups: data?.model_square_groups ?? [],
+    // 分组分类映射，供广场侧栏按分类折叠展示分组喵。
+    modelSquareGroupCategories: data?.model_square_group_categories ?? {},
     isLoading,
     error,
     refetch,

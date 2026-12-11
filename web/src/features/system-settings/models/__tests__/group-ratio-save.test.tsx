@@ -59,6 +59,8 @@ type GroupFormValues = {
   GroupDefaultModel: string
   GroupRetryTimes: string
   ModelSquareVisibleGroups: string
+  // 模型广场分组分类映射的 JSON 字符串，键为分组名、值为分类名喵。
+  ModelSquareGroupCategories: string
 }
 
 const values: GroupFormValues = {
@@ -74,6 +76,8 @@ const values: GroupFormValues = {
   GroupDefaultModel: '{}',
   GroupRetryTimes: '{}',
   ModelSquareVisibleGroups: '[]',
+  // 测试夹具默认没有任何分组分类喵。
+  ModelSquareGroupCategories: '{}',
 }
 
 function TestForm(props: {

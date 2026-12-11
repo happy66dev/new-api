@@ -309,6 +309,12 @@ func validateOptionValue(key string, value string) error {
 		_, err := console_setting.NormalizeModelSquareVisibleGroups(value)
 		return err
 	}
+	if key == "console_setting.model_square_group_categories" {
+		// 校验模型广场分组分类配置，非法 JSON 或超长分类名直接拒绝保存喵。
+		_, err := console_setting.NormalizeModelSquareGroupCategories(value)
+		// 把校验结果返回给调用方喵。
+		return err
+	}
 	if key == "console_setting.group_access_rules" {
 		_, err := console_setting.NormalizeGroupAccessRules(value)
 		return err
@@ -355,6 +361,9 @@ func normalizeOptionValue(key, value string) (string, error) {
 	switch key {
 	case "console_setting.model_square_visible_groups":
 		return console_setting.NormalizeModelSquareVisibleGroups(value)
+	case "console_setting.model_square_group_categories":
+		// 保存前把分组分类配置规范化，丢弃已删除分组与空分类名喵。
+		return console_setting.NormalizeModelSquareGroupCategories(value)
 	case "console_setting.group_access_rules":
 		return console_setting.NormalizeGroupAccessRules(value)
 	default:

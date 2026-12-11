@@ -221,6 +221,8 @@ export type PricingData = {
   supported_endpoint: Record<string, string>
   auto_groups: string[]
   model_square_groups?: string[]
+  /** 分组分类映射：键为分组名、值为分类名，未配置分类的分组不会出现喵。 */
+  model_square_group_categories?: Record<string, string>
 }
 
 /** 详情接口里单个候选的价格喵。 */

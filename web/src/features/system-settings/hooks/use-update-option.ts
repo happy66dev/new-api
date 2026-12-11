@@ -85,6 +85,8 @@ const STATUS_RELATED_KEYS = new Set([
   'console_setting.model_square_default_view',
   'console_setting.model_square_card_page_size',
   'console_setting.model_square_table_page_size',
+  // 分组分类由模型广场接口下发，保存后需要刷新 status 让前端重新拉取广场数据喵。
+  'console_setting.model_square_group_categories',
   'console_setting.spa_meta_description',
   'console_setting.spa_meta_og_type',
   'console_setting.spa_meta_og_description',

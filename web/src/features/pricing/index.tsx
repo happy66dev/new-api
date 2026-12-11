@@ -51,6 +51,8 @@ export function Pricing() {
     usableGroup,
     modelSquareGroupDescriptions,
     modelSquareGroups,
+    // 分组分类映射，用于侧栏按分类分组展示分组喵。
+    modelSquareGroupCategories,
     endpointMap,
     autoGroups,
     isLoading,
@@ -220,6 +222,8 @@ export function Pricing() {
               vendors={vendors || []}
               groups={availableGroups}
               groupRatios={groupRatio}
+              // 把分组分类传给侧栏，未配置分类的分组仍平铺在最前面喵。
+              groupCategories={modelSquareGroupCategories}
               tags={availableTags}
               models={models || []}
               hasActiveFilters={hasActiveFilters}
@@ -252,6 +256,8 @@ export function Pricing() {
                 vendors={vendors || []}
                 groups={availableGroups}
                 groupRatios={groupRatio}
+                // 移动端工具栏里的侧栏同样需要分组分类喵。
+                groupCategories={modelSquareGroupCategories}
                 tags={availableTags}
                 models={models || []}
                 hasActiveFilters={hasActiveFilters}

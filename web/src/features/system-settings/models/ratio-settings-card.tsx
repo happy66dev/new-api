@@ -62,18 +62,21 @@ import {
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 
-function filterDefaultModelsByGroups(
-  defaultModels: string,
-  groupValues: string[]
-): string {
-  const modelMap = safeJsonParse<Record<string, string>>(defaultModels, {
+// filterGroupMapByGroups 会丢掉「分组 -> 值」映射里已经不在定价表中的分组，
+// 使被删除或改名的分组不会在保存后继续残留配置喵。
+function filterGroupMapByGroups(value: string, groupValues: string[]): string {
+  // 喵~防御：非法 JSON 时 safeJsonParse 回退成空对象，避免保存流程抛异常喵。
+  const groupMap = safeJsonParse<Record<string, string>>(value, {
     fallback: {},
     silent: true,
   })
+  // 当前定价表里的分组名集合，用于判断某个分组是否还有效喵。
   const validGroups = new Set(groupValues)
+  // 只保留分组名仍然存在的条目喵。
   const filtered = Object.fromEntries(
-    Object.entries(modelMap).filter(([group]) => validGroups.has(group))
+    Object.entries(groupMap).filter(([group]) => validGroups.has(group))
   )
+  // 以两空格缩进序列化，方便管理员在 JSON 模式下阅读喵。
   return JSON.stringify(filtered, null, 2)
 }
 
@@ -188,6 +191,16 @@ const createGroupSchema = (t: Translate) =>
         Array.isArray(parsed) &&
         parsed.every((item) => typeof item === 'string'),
       predicateMessage: 'Expected a JSON array of group identifiers',
+    }),
+    // 模型广场分组分类必须是「分组名 -> 分类名」的字符串对象喵。
+    ModelSquareGroupCategories: createJsonStringField(t, {
+      predicate: (parsed) =>
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        !Array.isArray(parsed) &&
+        Object.values(parsed).every((value) => typeof value === 'string'),
+      predicateMessage:
+        'Expected a JSON object mapping group identifiers to category names',
     }),
   })
 
@@ -312,6 +325,10 @@ export function RatioSettingsCard({
     ModelSquareVisibleGroups: normalizeJsonString(
       groupDefaults.ModelSquareVisibleGroups
     ),
+    // 记录已保存的分组分类，用于判断保存时该字段是否真的发生变化喵。
+    ModelSquareGroupCategories: normalizeJsonString(
+      groupDefaults.ModelSquareGroupCategories
+    ),
   })
   const modelSchema = useMemo(() => createModelSchema(t), [t])
   const groupSchema = useMemo(() => createGroupSchema(t), [t])
@@ -372,6 +389,10 @@ export function RatioSettingsCard({
       GroupRetryTimes: formatJsonForTextarea(groupDefaults.GroupRetryTimes),
       ModelSquareVisibleGroups: formatJsonForTextarea(
         groupDefaults.ModelSquareVisibleGroups
+      ),
+      // 分类映射同样格式化后填入表单，方便 JSON 模式阅读喵。
+      ModelSquareGroupCategories: formatJsonForTextarea(
+        groupDefaults.ModelSquareGroupCategories
       ),
     },
   })
@@ -445,6 +466,10 @@ export function RatioSettingsCard({
       ModelSquareVisibleGroups: normalizeJsonString(
         groupDefaults.ModelSquareVisibleGroups
       ),
+      // 同步刷新分组分类的已保存快照喵。
+      ModelSquareGroupCategories: normalizeJsonString(
+        groupDefaults.ModelSquareGroupCategories
+      ),
     }
 
     groupForm.reset({
@@ -463,6 +488,10 @@ export function RatioSettingsCard({
       GroupRetryTimes: formatJsonForTextarea(groupDefaults.GroupRetryTimes),
       ModelSquareVisibleGroups: formatJsonForTextarea(
         groupDefaults.ModelSquareVisibleGroups
+      ),
+      // 重置表单时把分类映射也按格式化文本填回，避免 JSON 模式出现压缩的一行喵。
+      ModelSquareGroupCategories: formatJsonForTextarea(
+        groupDefaults.ModelSquareGroupCategories
       ),
     })
   }, [groupDefaults, groupForm])
@@ -544,6 +573,13 @@ export function RatioSettingsCard({
 
   const saveGroupRatios = useCallback(
     async (values: GroupFormValues) => {
+      // 保存时以「分组倍率」里出现的分组名作为有效分组清单喵。
+      const pricedGroups = Object.keys(
+        safeJsonParse<Record<string, number>>(values.GroupRatio, {
+          fallback: {},
+          silent: true,
+        })
+      )
       const normalized = {
         GroupRatio: normalizeJsonString(values.GroupRatio),
         TopupGroupRatio: normalizeJsonString(values.TopupGroupRatio),
@@ -556,18 +592,18 @@ export function RatioSettingsCard({
         GroupSpecialUsableGroup: normalizeJsonString(
           values.GroupSpecialUsableGroup
         ),
-        GroupDefaultModel: filterDefaultModelsByGroups(
+        // 丢弃已删除或改名分组的默认模型配置喵。
+        GroupDefaultModel: filterGroupMapByGroups(
           values.GroupDefaultModel,
-          Object.keys(
-            safeJsonParse<Record<string, number>>(values.GroupRatio, {
-              fallback: {},
-              silent: true,
-            })
-          )
+          pricedGroups
         ),
         GroupRetryTimes: normalizeJsonString(values.GroupRetryTimes),
         ModelSquareVisibleGroups: normalizeJsonString(
           values.ModelSquareVisibleGroups
+        ),
+        // 保存前丢弃已删除或改名分组的分类配置，避免广场出现失效分类喵。
+        ModelSquareGroupCategories: normalizeJsonString(
+          filterGroupMapByGroups(values.ModelSquareGroupCategories, pricedGroups)
         ),
       }
 
@@ -576,6 +612,9 @@ export function RatioSettingsCard({
         GroupSpecialUsableGroup:
           'group_ratio_setting.group_special_usable_group',
         ModelSquareVisibleGroups: 'console_setting.model_square_visible_groups',
+        // 分组分类保存在控制台设置里喵。
+        ModelSquareGroupCategories:
+          'console_setting.model_square_group_categories',
       }
 
       const updates = (

@@ -7631,6 +7631,21 @@
     "Zero retention": "データ保持なし",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "Add category": "カテゴリを追加",
+    "Category name": "カテゴリ名",
+    "Category name is required": "カテゴリ名は必須です",
+    "Duplicate category names: {{names}}": "カテゴリ名が重複しています: {{names}}",
+    "Expected a JSON object mapping group identifiers to category names": "グループ識別子をカテゴリ名に対応付けた JSON オブジェクトが必要です",
+    "Group categories must be a JSON object of group names to category names": "グループ分類は、グループ名をカテゴリ名に対応付けた JSON オブジェクトである必要があります",
+    "Group category names are limited to {{count}} characters": "グループ分類名は {{count}} 文字以内で入力してください",
+    "Model plaza categories": "モデル広場のカテゴリ",
+    "Model plaza category": "モデル広場のカテゴリ",
+    "No categories yet. All groups appear uncategorized in the model plaza.": "カテゴリはまだありません。すべてのグループは分類なしでモデル広場に表示されます。",
+    "No groups available": "利用できるグループがありません",
+    "Not in pricing table: {{names}}": "価格表に存在しません: {{names}}",
+    "Select groups": "グループを選択",
+    "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.": "モデル広場のグループ絞り込みでは、未分類のグループを先に表示し、その後に各カテゴリを見出しごとに表示します。1 つのグループは最大 1 つのカテゴリに属します。グループのないカテゴリは保存されません。",
+    "Uncategorized": "未分類"
   }
 }

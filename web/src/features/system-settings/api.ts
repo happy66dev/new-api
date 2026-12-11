@@ -34,7 +34,11 @@ import type {
 } from './types'
 
 export async function getSystemOptions() {
-  const res = await api.get<SystemOptionsResponse>('/api/option/')
+  // 设置项每次保存后都会立即回读，若复用保存前发出的同一请求会被去重成旧数据，
+  // 因此这里关闭请求去重，保证读到最新选项喵。
+  const res = await api.get<SystemOptionsResponse>('/api/option/', {
+    disableDuplicate: true,
+  })
   return res.data
 }
 

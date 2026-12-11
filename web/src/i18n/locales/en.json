@@ -7631,6 +7631,21 @@
     "Zero retention": "Zero retention",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Add category": "Add category",
+    "Category name": "Category name",
+    "Category name is required": "Category name is required",
+    "Duplicate category names: {{names}}": "Duplicate category names: {{names}}",
+    "Expected a JSON object mapping group identifiers to category names": "Expected a JSON object mapping group identifiers to category names",
+    "Group categories must be a JSON object of group names to category names": "Group categories must be a JSON object of group names to category names",
+    "Group category names are limited to {{count}} characters": "Group category names are limited to {{count}} characters",
+    "Model plaza categories": "Model plaza categories",
+    "Model plaza category": "Model plaza category",
+    "No categories yet. All groups appear uncategorized in the model plaza.": "No categories yet. All groups appear uncategorized in the model plaza.",
+    "No groups available": "No groups available",
+    "Not in pricing table: {{names}}": "Not in pricing table: {{names}}",
+    "Select groups": "Select groups",
+    "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.": "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.",
+    "Uncategorized": "Uncategorized"
   }
 }

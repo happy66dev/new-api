@@ -42,6 +42,8 @@ import {
   sideDrawerFormClassName,
   sideDrawerHeaderClassName,
 } from '@/components/drawer-layout'
+// 多选组件用于在分类行里选择该分类包含的分组喵。
+import { MultiSelect } from '@/components/multi-select'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -58,6 +60,8 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
 import { Combobox } from '@/components/ui/combobox'
+// Field 与 FieldError 负责在分类名字段下方展示行内校验提示喵。
+import { Field, FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -76,6 +80,8 @@ type GroupRatioVisualEditorProps = {
   topupGroupRatio: string
   userUsableGroups: string
   modelSquareVisibleGroups: string
+  /** 模型广场分组分类映射的 JSON 字符串，键为分组名、值为分类名喵。 */
+  modelSquareGroupCategories: string
   groupGroupRatio: string
   autoGroups: string
   maxTokenAutoGroupsField: ReactNode
@@ -100,6 +106,16 @@ type RegistryEntry = {
   ratio: number
 }
 
+// GroupCategoryRow 是「模型广场分类」卡片里的一行：一个分类名加它包含的分组列表喵。
+type GroupCategoryRow = {
+  /** 行内唯一 id，仅用于 React 列表渲染与行定位，不参与保存喵。 */
+  _id: string
+  /** 分类名，保存前会去掉首尾空白喵。 */
+  name: string
+  /** 该分类包含的分组名列表，一个分组最多属于一个分类喵。 */
+  groups: string[]
+}
+
 const sectionCardClassName =
   'relative shadow-sm ring-0 before:pointer-events-none before:absolute before:inset-0 before:rounded-xl before:border before:border-border/90'
 const sectionHeaderClassName = 'border-b bg-muted/20'
@@ -108,6 +124,16 @@ let groupPricingIdCounter = 0
 function createGroupPricingId() {
   groupPricingIdCounter += 1
   return `gpr_${groupPricingIdCounter}`
+}
+
+// 分类行自增计数器，保证同一会话内每行 id 唯一喵。
+let groupCategoryIdCounter = 0
+// createGroupCategoryId 生成分类行唯一 id，新增行与解析已有配置时都会用到喵。
+function createGroupCategoryId() {
+  // 计数器自增，保证 id 不重复喵。
+  groupCategoryIdCounter += 1
+  // 返回带前缀的 id，便于在调试面板里区分分组行与分类行喵。
+  return `gcat_${groupCategoryIdCounter}`
 }
 
 function normalizeRatio(value: unknown): number {
@@ -146,6 +172,97 @@ function parseVisibleGroupDescriptions(value: string): Record<string, string> {
       ([, description]) => typeof description === 'string'
     )
   )
+}
+
+// parseGroupCategories 读取「分组名 -> 分类名」映射，并按后端保存时的规则去掉首尾空白、丢弃空项喵。
+// 输入：value 为表单里的 JSON 字符串，可能是空串、非法 JSON、数组或正常对象喵。
+// 输出：只包含有效分组的分类映射；任何异常输入都退化成空对象，避免编辑器崩溃喵。
+function parseGroupCategories(value: string): Record<string, string> {
+  // 喵~防御：非法 JSON 时 safeJsonParse 返回空对象兜底，不会抛出异常喵。
+  const parsed = safeJsonParse<unknown>(value, { fallback: {}, silent: true })
+  // 喵~防御：非对象（null、数组、基本类型）一律视为未配置分类喵。
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+  // 收集清洗后的 [分组名, 分类名] 键值对喵。
+  const entries: [string, string][] = []
+  // 逐条检查键值类型并去掉首尾空白喵。
+  for (const [group, category] of Object.entries(parsed)) {
+    // 喵~防御：分类名不是字符串时跳过，避免把数字或对象渲染成文本喵。
+    if (typeof category !== 'string') continue
+    // 去掉分组名首尾空白，与后端规范化保持一致喵。
+    const groupName = group.trim()
+    // 去掉分类名首尾空白，纯空格视为未配置喵。
+    const categoryName = category.trim()
+    // 喵~防御：分组名或分类名为空时跳过该条无效配置喵。
+    if (groupName && categoryName) entries.push([groupName, categoryName])
+  }
+  // 把键值对数组还原成对象返回喵。
+  return Object.fromEntries(entries)
+}
+
+// groupCategorySignature 生成与键顺序无关的分类签名，用于判断表单值是否真的变化喵。
+function groupCategorySignature(categories: Record<string, string>): string {
+  // 按键名排序后序列化，避免同一份配置因键顺序不同被判为变化喵。
+  return JSON.stringify(
+    Object.entries(categories).sort(([a], [b]) => a.localeCompare(b))
+  )
+}
+
+// buildGroupCategoryRows 把「分组名 -> 分类名」映射转换成按分类聚合的行数据喵。
+// 输入：value 为表单里的 JSON 字符串喵。
+// 输出：每个分类一行，行内 groups 是该分类包含的分组名列表，行按分类名排序喵。
+function buildGroupCategoryRows(value: string): GroupCategoryRow[] {
+  // 用分类名做索引，方便把同分类的多个分组聚合到同一行喵。
+  const rowsByName = new Map<string, GroupCategoryRow>()
+  // 遍历每个有效分组，把分组塞进对应分类行喵。
+  for (const [group, category] of Object.entries(parseGroupCategories(value))) {
+    // 先看该分类是否已经有行喵。
+    const row = rowsByName.get(category)
+    // 已有行时只追加分组名，保持行的 id 与名称不变喵。
+    if (row) {
+      row.groups.push(group)
+      continue
+    }
+    // 首次出现的分类新建一行，并分配新的行 id喵。
+    rowsByName.set(category, {
+      _id: createGroupCategoryId(),
+      name: category,
+      groups: [group],
+    })
+  }
+  // 按分类名排序输出，保证每次打开卡片顺序稳定喵。
+  return [...rowsByName.values()].sort((a, b) => a.name.localeCompare(b.name))
+}
+
+// serializeGroupCategoryRows 把行数据还原成「分组名 -> 分类名」映射喵。
+// 键名按后端序列化顺序（字节序）排序，使「改了又改回去」得到与保存前完全一致的字符串喵。
+function serializeGroupCategoryRows(
+  rows: GroupCategoryRow[]
+): Record<string, string> {
+  // 收集清洗后的 [分组名, 分类名] 键值对喵。
+  const entries: [string, string][] = []
+  // 逐行把分类名与它包含的分组展开成键值对喵。
+  for (const row of rows) {
+    // 去掉分类名首尾空白，空分类不参与保存喵。
+    const name = row.name.trim()
+    // 喵~防御：分类名为空时跳过整行，避免保存出空标题分类喵。
+    if (!name) continue
+    // 逐个处理该行里的分组名喵。
+    for (const group of row.groups) {
+      // 去掉分组名首尾空白喵。
+      const groupName = group.trim()
+      // 喵~防御：空分组名直接跳过，避免产生空键喵。
+      if (groupName) entries.push([groupName, name])
+    }
+  }
+  // 按键名字节序排序，与 Go 端 map 序列化顺序一致，保证结果可复现喵。
+  entries.sort(([a], [b]) => {
+    // 键相同则顺序不变喵。
+    if (a === b) return 0
+    // 按字符串大小比较，不依赖本地化规则喵。
+    return a < b ? -1 : 1
+  })
+  // 把键值对还原成对象返回喵。
+  return Object.fromEntries(entries)
 }
 
 function parseNestedRatioMap(
@@ -331,6 +448,8 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   topupGroupRatio,
   userUsableGroups,
   modelSquareVisibleGroups,
+  // 模型广场分组分类的当前表单值喵。
+  modelSquareGroupCategories,
   groupGroupRatio,
   autoGroups,
   maxTokenAutoGroupsField,
@@ -415,6 +534,13 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         onShowDetail={setDetailGroup}
       />
 
+      {/* 模型广场分类卡片：每行一个分类名并选择它包含的分组喵。 */}
+      <GroupCategoryCard
+        groups={registryNames}
+        value={modelSquareGroupCategories}
+        onChange={onChange}
+      />
+
       <GroupOverrideRules
         registry={registry}
         groupGroupRatio={groupGroupRatio}
@@ -492,6 +618,8 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         topupGroupRatio={topupGroupRatio}
         userUsableGroups={userUsableGroups}
         groupGroupRatio={groupGroupRatio}
+        // 把分类映射传给详情抽屉，用于展示该分组所属分类喵。
+        modelSquareGroupCategories={modelSquareGroupCategories}
         autoGroups={autoGroupsList}
         groupSpecialUsableGroup={groupSpecialUsableGroup}
       />
@@ -806,6 +934,227 @@ function GroupPricingTable({
             </p>
           )}
         </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+// 分类名最大长度，与后端 maxModelSquareGroupCategoryRunes 保持一致喵。
+const MAX_GROUP_CATEGORY_NAME_LENGTH = 32
+
+type GroupCategoryCardProps = {
+  /** 定价表里当前存在的分组名，用于提示配置了不存在分组的分类喵。 */
+  groups: string[]
+  /** 分组分类映射的 JSON 字符串喵。 */
+  value: string
+  /** 表单字段变更回调，写入 ModelSquareGroupCategories 字段喵。 */
+  onChange: (field: string, value: string) => void
+}
+
+// GroupCategoryCard 是「模型广场分类」维护卡片喵。
+// 每行代表一个分类：填写分类名，并多选该分类包含的分组；一个分组最多属于一个分类喵。
+// 输入：value 为分组分类映射 JSON；groups 为当前定价表里的分组名列表喵。
+// 输出：通过 onChange 回写序列化后的映射字符串；分类名为空或重复时在字段下方给出提示喵。
+function GroupCategoryCard(props: GroupCategoryCardProps) {
+  const { t } = useTranslation()
+  // 本地行状态，允许存在「尚未填写分类名」或「尚未选分组」的临时行喵。
+  const [rows, setRows] = useState<GroupCategoryRow[]>(() =>
+    buildGroupCategoryRows(props.value)
+  )
+
+  useEffect(() => {
+    // 先把外部传入的值转成签名，用于与本地行序列化结果比较喵。
+    const incomingSignature = groupCategorySignature(
+      parseGroupCategories(props.value)
+    )
+    setRows((currentRows) => {
+      // 本地行序列化后的签名，代表当前会被保存的内容喵。
+      const currentSignature = groupCategorySignature(
+        serializeGroupCategoryRows(currentRows)
+      )
+      // 签名一致说明只是键顺序或临时空行差异，保留本地行以免打断输入喵。
+      if (currentSignature === incomingSignature) return currentRows
+      // 签名不一致（例如切到 JSON 模式编辑后切回、或重置表单）时按新值重建行喵。
+      return buildGroupCategoryRows(props.value)
+    })
+  }, [props.value])
+
+  // emitRows 更新本地行并把序列化结果写回表单字段喵。
+  const emitRows = (nextRows: GroupCategoryRow[]) => {
+    setRows(nextRows)
+    props.onChange(
+      'ModelSquareGroupCategories',
+      JSON.stringify(serializeGroupCategoryRows(nextRows), null, 2)
+    )
+  }
+
+  // updateRow 按行 id 局部更新字段，避免整表重建导致输入框失焦喵。
+  const updateRow = (
+    id: string,
+    patch: Partial<Omit<GroupCategoryRow, '_id'>>
+  ) => {
+    emitRows(rows.map((row) => (row._id === id ? { ...row, ...patch } : row)))
+  }
+
+  // 新增的分类还没有选分组，因此不会改变已保存的映射，只影响本地行展示喵。
+  const addRow = () => {
+    setRows([...rows, { _id: createGroupCategoryId(), name: '', groups: [] }])
+  }
+
+  // 定价表里的分组名集合，用于判断某个分组是否已经不存在喵。
+  const knownGroups = new Set(props.groups)
+  // 记录每个分组当前属于哪一行分类，用于把已被别的分类占用的分组从下拉里隐藏喵。
+  const categoryIdByGroup = new Map<string, string>()
+  // 统计分类名出现次数，用于提示重名喵。
+  const nameCounts = new Map<string, number>()
+  // 逐行收集分组归属与分类名计数喵。
+  for (const row of rows) {
+    for (const group of row.groups) categoryIdByGroup.set(group, row._id)
+    // 去掉首尾空白后再计数，避免「A」与「 A 」被当成两个不同分类喵。
+    const name = row.name.trim()
+    if (name) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1)
+  }
+  // 出现次数大于 1 的分类名集合，用于逐行提示重名喵。
+  const duplicateNames = new Set(
+    [...nameCounts.entries()]
+      .filter(([, count]) => count > 1)
+      .map(([name]) => name)
+  )
+
+  return (
+    <Card className={sectionCardClassName}>
+      <CardHeader className={sectionHeaderClassName}>
+        <div className='flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between'>
+          <div>
+            <CardTitle>{t('Model plaza categories')}</CardTitle>
+            <CardDescription>
+              {t(
+                'The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.'
+              )}
+            </CardDescription>
+          </div>
+          <Button onClick={addRow} size='sm' className='sm:self-start'>
+            <Plus className='mr-2 h-4 w-4' />
+            {t('Add category')}
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent>
+        <StaticDataTable
+          data={rows}
+          getRowKey={(row) => row._id}
+          emptyClassName='text-muted-foreground h-20 text-sm'
+          emptyContent={t(
+            'No categories yet. All groups appear uncategorized in the model plaza.'
+          )}
+          columns={[
+            {
+              id: 'name',
+              header: t('Category name'),
+              className: 'w-56 min-w-44',
+              cellClassName: 'align-top whitespace-normal',
+              cell: (row) => {
+                // 去掉首尾空白后的分类名，用于校验喵。
+                const name = row.name.trim()
+                // 当前行需要展示的字段级错误文案，没有错误时为 null喵。
+                let error: string | null = null
+                // 已选分组但没填分类名时提示必填喵。
+                if (!name && row.groups.length > 0) {
+                  error = t('Category name is required')
+                } else if (name && duplicateNames.has(name)) {
+                  // 分类名重复时提示具体重名名称；空名已在上面按必填处理，不再重复提示喵。
+                  error = t('Duplicate category names: {{names}}', {
+                    names: name,
+                  })
+                }
+                // 错误提示元素的 id，供输入框 aria-describedby 关联喵。
+                const errorId = `${row._id}-name-error`
+                return (
+                  <Field data-invalid={error !== null} className='gap-1.5'>
+                    <Input
+                      aria-label={t('Category name')}
+                      value={row.name}
+                      maxLength={MAX_GROUP_CATEGORY_NAME_LENGTH}
+                      placeholder={t('Category name')}
+                      aria-invalid={error !== null}
+                      aria-describedby={error ? errorId : undefined}
+                      onChange={(event) =>
+                        updateRow(row._id, { name: event.target.value })
+                      }
+                    />
+                    {error && (
+                      <FieldError id={errorId} className='text-xs'>
+                        {error}
+                      </FieldError>
+                    )}
+                  </Field>
+                )
+              },
+            },
+            {
+              id: 'groups',
+              header: t('Groups'),
+              className: 'min-w-72',
+              cellClassName: 'align-top whitespace-normal',
+              cell: (row) => {
+                // 已配置但定价表里已经不存在的分组，需要单独提示管理员喵。
+                const missingGroups = row.groups.filter(
+                  (group) => !knownGroups.has(group)
+                )
+                // 可选项：本行可用的已知分组 + 已失效分组（带警告图标）喵。
+                const options = [
+                  ...props.groups
+                    .filter(
+                      (group) =>
+                        (categoryIdByGroup.get(group) ?? row._id) === row._id
+                    )
+                    .map((group) => ({ value: group, label: group })),
+                  ...missingGroups.map((group) => ({
+                    value: group,
+                    label: group,
+                    icon: <AlertTriangle className='text-destructive size-3' />,
+                  })),
+                ]
+                return (
+                  <div className='space-y-1.5'>
+                    <MultiSelect
+                      options={options}
+                      selected={row.groups}
+                      onChange={(groups) => updateRow(row._id, { groups })}
+                      placeholder={t('Select groups')}
+                      emptyText={t('No groups available')}
+                    />
+                    {missingGroups.length > 0 && (
+                      <p className='text-destructive text-xs'>
+                        {t('Not in pricing table: {{names}}', {
+                          names: missingGroups.join(', '),
+                        })}
+                      </p>
+                    )}
+                  </div>
+                )
+              },
+            },
+            {
+              id: 'actions',
+              header: t('Actions'),
+              className: 'text-right',
+              cellClassName: 'text-right align-top',
+              cell: (row) => (
+                <Button
+                  variant='ghost'
+                  size='sm'
+                  onClick={() =>
+                    emitRows(rows.filter((item) => item._id !== row._id))
+                  }
+                  aria-label={t('Delete')}
+                >
+                  <Trash2 className='h-4 w-4' />
+                </Button>
+              ),
+            },
+          ]}
+        />
       </CardContent>
     </Card>
   )
@@ -1263,6 +1612,8 @@ type GroupDetailSheetProps = {
   topupGroupRatio: string
   userUsableGroups: string
   groupGroupRatio: string
+  /** 分组分类映射的 JSON 字符串，用于在详情里展示该分组的广场分类喵。 */
+  modelSquareGroupCategories: string
   autoGroups: string[]
   groupSpecialUsableGroup: string
 }
@@ -1331,12 +1682,16 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
     }
 
     const autoIndex = props.autoGroups.indexOf(name)
+    // 解析分组分类映射，用于在详情里展示该分组所属的模型广场分类喵。
+    const categoryMap = parseGroupCategories(props.modelSquareGroupCategories)
 
     return {
       ratio: entry?.ratio,
       topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : null,
       selectable: Object.hasOwn(usableMap, name),
       description: String(usableMap[name] ?? ''),
+      // 喵~防御：分组没有配置分类时返回 null，界面显示为「未分类」喵。
+      category: Object.hasOwn(categoryMap, name) ? categoryMap[name] : null,
       incomingOverrides,
       outgoingOverrides,
       visibilityRules,
@@ -1348,6 +1703,8 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
     props.topupGroupRatio,
     props.userUsableGroups,
     props.groupGroupRatio,
+    // 分类映射变化时重新计算详情，保证抽屉里的分类展示实时同步喵。
+    props.modelSquareGroupCategories,
     props.autoGroups,
     props.groupSpecialUsableGroup,
   ])
@@ -1401,6 +1758,15 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                     </dd>
                   </div>
                 )}
+                {/* 展示该分组在模型广场所属的分类，未配置时显示「未分类」喵。 */}
+                <div className='flex justify-between gap-4'>
+                  <dt className='text-muted-foreground'>
+                    {t('Model plaza category')}
+                  </dt>
+                  <dd className='text-right font-medium'>
+                    {detail.category ?? t('Uncategorized')}
+                  </dd>
+                </div>
                 <div className='flex justify-between'>
                   <dt className='text-muted-foreground'>
                     {t('Auto assignment order')}

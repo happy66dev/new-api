@@ -7631,6 +7631,21 @@
     "Zero retention": "Không lưu dữ liệu",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Add category": "Thêm danh mục",
+    "Category name": "Tên danh mục",
+    "Category name is required": "Tên danh mục là bắt buộc",
+    "Duplicate category names: {{names}}": "Tên danh mục bị trùng: {{names}}",
+    "Expected a JSON object mapping group identifiers to category names": "Cần một đối tượng JSON ánh xạ mã nhóm sang tên danh mục",
+    "Group categories must be a JSON object of group names to category names": "Danh mục nhóm phải là một đối tượng JSON ánh xạ tên nhóm sang tên danh mục",
+    "Group category names are limited to {{count}} characters": "Tên danh mục nhóm được giới hạn trong {{count}} ký tự",
+    "Model plaza categories": "Danh mục chợ mô hình",
+    "Model plaza category": "Danh mục chợ mô hình",
+    "No categories yet. All groups appear uncategorized in the model plaza.": "Chưa có danh mục nào. Tất cả nhóm sẽ hiển thị không phân loại trong chợ mô hình.",
+    "No groups available": "Không có nhóm nào khả dụng",
+    "Not in pricing table: {{names}}": "Không có trong bảng giá: {{names}}",
+    "Select groups": "Chọn nhóm",
+    "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.": "Bộ lọc nhóm của chợ mô hình liệt kê các nhóm chưa phân loại trước, sau đó đến từng danh mục dưới tiêu đề riêng. Mỗi nhóm chỉ thuộc tối đa một danh mục; danh mục không có nhóm sẽ không được lưu.",
+    "Uncategorized": "Chưa phân loại"
   }
 }

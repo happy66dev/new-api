@@ -73,6 +73,8 @@ export interface PricingToolbarProps {
   vendors: PricingVendor[]
   groups: string[]
   groupRatios?: Record<string, number>
+  /** 分组分类映射，移动端筛选面板据此按分类折叠展示分组喵。 */
+  groupCategories?: Record<string, string>
   tags: string[]
   models: PricingModel[]
   hasActiveFilters: boolean
@@ -217,6 +219,8 @@ export function PricingToolbar(props: PricingToolbarProps) {
               vendors={props.vendors}
               groups={props.groups}
               groupRatios={props.groupRatios}
+              // 把分组分类继续传给侧栏，保证移动端与桌面端展示一致喵。
+              groupCategories={props.groupCategories}
               tags={props.tags}
               models={props.models}
               hasActiveFilters={props.hasActiveFilters}

@@ -80,6 +80,8 @@ type GroupFormValues = {
   GroupDefaultModel: string
   GroupRetryTimes: string
   ModelSquareVisibleGroups: string
+  /** 模型广场分组分类映射的 JSON 字符串，键为分组名、值为分类名喵。 */
+  ModelSquareGroupCategories: string
 }
 
 type GroupRatioFormProps = {
@@ -190,6 +192,10 @@ export const GroupRatioForm = memo(function GroupRatioForm({
               topupGroupRatio={form.watch('TopupGroupRatio')}
               userUsableGroups={form.watch('UserUsableGroups')}
               modelSquareVisibleGroups={form.watch('ModelSquareVisibleGroups')}
+              // 把分组分类的当前表单值传给可视化编辑器，供分类卡片与分组详情展示喵。
+              modelSquareGroupCategories={form.watch(
+                'ModelSquareGroupCategories'
+              )}
               groupGroupRatio={form.watch('GroupGroupRatio')}
               autoGroups={form.watch('AutoGroups')}
               maxTokenAutoGroupsField={

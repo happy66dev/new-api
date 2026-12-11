@@ -106,6 +106,15 @@ func GetPricing(c *gin.Context) {
 	// 追加对调用者可见的全局虚拟模型条目，条目自带注册地分组、固定价或候选价格范围喵。
 	pricing = appendGlobalVirtualModelPricing(pricing, c, group)
 	// 分组描述已由上游的 visibleDescriptions（console 设置）统一提供，此处不再重复拼装喵。
+	// 读取管理员配置的分组分类映射，稍后只把调用者可见分组的分类透传给前端喵。
+	groupCategories := console_setting.GetModelSquareGroupCategories()
+	// 喵~防御：把调用者看不到的分组分类删除，避免通过分类名推断出未授权的分组喵。
+	maps.DeleteFunc(groupCategories, func(name, _ string) bool {
+		// 判断该分组是否出现在本次定价可见分组集合里喵。
+		_, ok := pricingGroups[name]
+		// 不在集合内就删除该条分类配置喵。
+		return !ok
+	})
 	// check groupRatio contains usableGroup
 	for group := range ratio_setting.GetGroupRatioCopy() {
 		if _, ok := pricingGroups[group]; !ok {
@@ -121,8 +130,10 @@ func GetPricing(c *gin.Context) {
 		"usable_group":                    usableGroup,
 		"model_square_groups":             visibleGroups,
 		"model_square_group_descriptions": visibleDescriptions,
-		"supported_endpoint":              model.GetSupportedEndpointMap(),
-		"auto_groups":                     autoGroups,
+		// 分组分类映射：键为分组名、值为分类名，前端侧栏据此分组展示喵。
+		"model_square_group_categories": groupCategories,
+		"supported_endpoint":            model.GetSupportedEndpointMap(),
+		"auto_groups":                   autoGroups,
 		// 内置伪分组放行位与模式透传，模型广场据此隐藏未授权的分类喵。
 		"builtin_groups":           groupAccess.BuiltinGroups,
 		"group_access_custom_mode": groupAccess.HasCustomMode(),

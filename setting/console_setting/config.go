@@ -34,7 +34,9 @@ type ConsoleSetting struct {
 	ModelSquareCardPageSize  int    `json:"model_square_card_page_size"`
 	ModelSquareTablePageSize int    `json:"model_square_table_page_size"`
 	ModelSquareVisibleGroups string `json:"model_square_visible_groups"`
-	GroupAccessRules         string `json:"group_access_rules"`
+	// ModelSquareGroupCategories 模型广场分组分类映射 (JSON 对象字符串，键为分组名、值为分类名)喵。
+	ModelSquareGroupCategories string `json:"model_square_group_categories"`
+	GroupAccessRules           string `json:"group_access_rules"`
 	// GroupAccessMode 全局分组管理模式：legacy = 原 newapi 旧口径，custom = 仅新分组管理（按用户白名单）喵。
 	// 用户在用户页填了独立模式时以用户设置为准，此值只对"跟随全局"的用户生效喵。
 	GroupAccessMode          string `json:"group_access_mode"`
@@ -72,7 +74,9 @@ var defaultConsoleSetting = ConsoleSetting{
 	ModelSquareCardPageSize:  18,
 	ModelSquareTablePageSize: 20,
 	ModelSquareVisibleGroups: "[]",
-	GroupAccessRules:         "[]",
+	// 默认没有任何分组分类，升级后广场侧栏保持原有平铺展示喵。
+	ModelSquareGroupCategories: "{}",
+	GroupAccessRules:           "[]",
 	// 默认沿用原 newapi 旧口径，升级后不会突然改变任何用户的可用分组喵。
 	GroupAccessMode:          "legacy",
 	HomepageStyle:            "default",

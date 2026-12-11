@@ -7631,6 +7631,21 @@
     "Zero retention": "零數據保留",
     "Zhipu": "智譜",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Add category": "新增分類",
+    "Category name": "分類名稱",
+    "Category name is required": "分類名稱不能為空",
+    "Duplicate category names: {{names}}": "分類名稱重複：{{names}}",
+    "Expected a JSON object mapping group identifiers to category names": "應為以分組識別碼為鍵、分類名稱為值的 JSON 物件",
+    "Group categories must be a JSON object of group names to category names": "分組分類必須是以分組名稱為鍵、分類名稱為值的 JSON 物件",
+    "Group category names are limited to {{count}} characters": "分組分類名稱最多 {{count}} 個字元",
+    "Model plaza categories": "模型廣場分類",
+    "Model plaza category": "模型廣場分類",
+    "No categories yet. All groups appear uncategorized in the model plaza.": "尚無分類。所有分組都會以未分類的形式顯示在模型廣場。",
+    "No groups available": "沒有可用的分組",
+    "Not in pricing table: {{names}}": "不在定價表中：{{names}}",
+    "Select groups": "選擇分組",
+    "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.": "模型廣場的分組篩選會先列出未分類分組，再依分類標題分別顯示。每個分組最多屬於一個分類；沒有分組的分類不會被儲存。",
+    "Uncategorized": "未分類"
   }
 }

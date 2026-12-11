@@ -58,6 +58,9 @@ const getGroupDefaults = (settings: BillingSettings) => ({
   GroupRetryTimes: settings.GroupRetryTimes,
   ModelSquareVisibleGroups:
     settings['console_setting.model_square_visible_groups'],
+  // 模型广场分组分类的已保存值，供分组倍率卡片展示与保存时对比喵。
+  ModelSquareGroupCategories:
+    settings['console_setting.model_square_group_categories'],
 })
 
 // 分组定制定价三份配置的初始值：定价覆盖归 GroupModelPricing，

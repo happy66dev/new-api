@@ -7631,6 +7631,21 @@
     "Zero retention": "Aucune rétention",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Add category": "Ajouter une catégorie",
+    "Category name": "Nom de la catégorie",
+    "Category name is required": "Le nom de la catégorie est obligatoire",
+    "Duplicate category names: {{names}}": "Noms de catégorie en double : {{names}}",
+    "Expected a JSON object mapping group identifiers to category names": "Objet JSON attendu, associant les identifiants de groupe aux noms de catégorie",
+    "Group categories must be a JSON object of group names to category names": "Les catégories de groupe doivent être un objet JSON associant les noms de groupe aux noms de catégorie",
+    "Group category names are limited to {{count}} characters": "Les noms de catégorie de groupe sont limités à {{count}} caractères",
+    "Model plaza categories": "Catégories de la place des modèles",
+    "Model plaza category": "Catégorie de la place des modèles",
+    "No categories yet. All groups appear uncategorized in the model plaza.": "Aucune catégorie pour le moment. Tous les groupes apparaissent sans catégorie dans la place des modèles.",
+    "No groups available": "Aucun groupe disponible",
+    "Not in pricing table: {{names}}": "Absent de la table de tarification : {{names}}",
+    "Select groups": "Sélectionner des groupes",
+    "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.": "Le filtre de groupes de la place des modèles affiche d’abord les groupes sans catégorie, puis chaque catégorie sous son propre titre. Un groupe appartient à une seule catégorie au maximum ; les catégories sans groupe ne sont pas enregistrées.",
+    "Uncategorized": "Sans catégorie"
   }
 }

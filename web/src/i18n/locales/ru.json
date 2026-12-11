@@ -7631,6 +7631,21 @@
     "Zero retention": "Без хранения данных",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Add category": "Добавить категорию",
+    "Category name": "Название категории",
+    "Category name is required": "Название категории обязательно",
+    "Duplicate category names: {{names}}": "Повторяющиеся названия категорий: {{names}}",
+    "Expected a JSON object mapping group identifiers to category names": "Ожидается JSON-объект, сопоставляющий идентификаторы групп названиям категорий",
+    "Group categories must be a JSON object of group names to category names": "Категории групп должны быть JSON-объектом, сопоставляющим названия групп названиям категорий",
+    "Group category names are limited to {{count}} characters": "Названия категорий групп ограничены {{count}} символами",
+    "Model plaza categories": "Категории витрины моделей",
+    "Model plaza category": "Категория витрины моделей",
+    "No categories yet. All groups appear uncategorized in the model plaza.": "Категорий пока нет. Все группы отображаются на витрине моделей без категории.",
+    "No groups available": "Нет доступных групп",
+    "Not in pricing table: {{names}}": "Отсутствует в таблице цен: {{names}}",
+    "Select groups": "Выберите группы",
+    "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.": "Фильтр групп витрины моделей сначала показывает группы без категории, затем каждую категорию под своим заголовком. Группа может относиться не более чем к одной категории; категории без групп не сохраняются.",
+    "Uncategorized": "Без категории"
   }
 }

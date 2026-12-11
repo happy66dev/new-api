@@ -379,6 +379,8 @@ export type BillingSettings = {
   GroupDefaultModel: string
   GroupRetryTimes: string
   'console_setting.model_square_visible_groups': string
+  /** 模型广场分组分类：分组 -> 分类名的 JSON 字符串喵。 */
+  'console_setting.model_square_group_categories': string
   'console_setting.group_access_rules': string
   /** 全局分组管理模式：legacy 沿用原 newapi 旧口径，custom 为仅新分组管理（按用户白名单）喵。 */
   'console_setting.group_access_mode': string
