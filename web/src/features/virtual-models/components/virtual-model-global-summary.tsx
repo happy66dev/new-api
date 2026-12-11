@@ -26,13 +26,21 @@ export function VirtualModelGlobalSummary(props: { model: VirtualModel }) {
   // 喵~防御：计费方式与统计级别为空时按后端归一化口径回退，避免摘要出现空白喵。
   const pricingMode = props.model.pricing_mode === 'fixed' ? 'fixed' : 'candidate'
   const statsLevel = props.model.stats_level === 'candidate' ? 'candidate' : 'virtual'
-  // 独立定价时把五项金额拼成一行摘要，金额单位与编辑抽屉保持一致喵。
+  // fixedPriceSummary 拼装独立定价的金额摘要，单位与编辑抽屉保持一致喵。
   const fixedPriceSummary = [
     `${t('Input price')} ${props.model.input_price ?? 0}`,
     `${t('Output price')} ${props.model.output_price ?? 0}`,
     `${t('Cache read price')} ${props.model.cache_read_price ?? 0}`,
     `${t('Cache write price')} ${props.model.cache_write_price ?? 0}`,
   ].join(' / ')
+  // formatRpmLimit 把 RPM 限制转成摘要文案：零或缺失表示不限，其余带上每分钟请求数单位喵。
+  const formatRpmLimit = (rpmLimit: number | undefined) => {
+    // 喵~防御：零、负数与缺失一律按不限展示，避免脏数据显示成「每分钟 -1 次」喵。
+    if (!rpmLimit || rpmLimit <= 0) {
+      return t('Unlimited')
+    }
+    return `${rpmLimit} ${t('requests / minute')}`
+  }
 
   return (
     <dl className='grid gap-3 border-t pt-3 text-sm sm:grid-cols-2'>
@@ -74,6 +82,15 @@ export function VirtualModelGlobalSummary(props: { model: VirtualModel }) {
         <dt className='text-muted-foreground'>{t('Allow import')}</dt>
         {/* 响应缺省 importable 时按允许导入展示，与后端「新建默认允许」的口径一致喵。 */}
         <dd>{props.model.importable === false ? t('No') : t('Yes')}</dd>
+      </div>
+      <div>
+        <dt className='text-muted-foreground'>{t('Per-user RPM limit')}</dt>
+        {/* 零表示不限，这里用同一句文案说明，避免摘要出现容易误解的数字 0 喵。 */}
+        <dd>{formatRpmLimit(props.model.user_rpm_limit)}</dd>
+      </div>
+      <div>
+        <dt className='text-muted-foreground'>{t('Model RPM limit')}</dt>
+        <dd>{formatRpmLimit(props.model.model_rpm_limit)}</dd>
       </div>
     </dl>
   )

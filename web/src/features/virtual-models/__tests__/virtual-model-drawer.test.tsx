@@ -192,8 +192,60 @@ describe('VirtualModelDrawer', () => {
       per_call_price: 0,
       importable: true,
       stats_level: 'virtual',
+      user_rpm_limit: 0,
+      model_rpm_limit: 0,
     })
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  test('the rate limit fields live in the model square tab and only for global models', () => {
+    const { unmount } = renderDrawer({ scope: 'global' })
+    fireEvent.click(screen.getByText('Model Square'))
+    // 限流字段与广场、定价字段在同一选项卡，标签后带每分钟请求数单位喵。
+    expect(screen.getByText('Rate limits')).toBeInTheDocument()
+    expect(screen.getByLabelText('Per-user RPM limit requests / minute')).toBeInTheDocument()
+    expect(screen.getByLabelText('Model RPM limit requests / minute')).toBeInTheDocument()
+    unmount()
+    renderDrawer()
+    // 个人虚拟模型没有限流配置，选项卡里也不应出现该区块喵。
+    expect(screen.queryByText('Rate limits')).not.toBeInTheDocument()
+  })
+
+  test('editing a global model restores the stored RPM limits into the request', async () => {
+    renderDrawer({
+      model: makeModel({ user_rpm_limit: 60, model_rpm_limit: 600 }),
+      scope: 'global',
+    })
+    const updateRequest = vi.fn(async (_url: string, _payload: unknown) => ({
+      data: { success: true, data: { id: 7, version: 4 } },
+    }))
+    apiClient.put = updateRequest
+    fireEvent.click(screen.getByText('Model Square'))
+    // 已保存的限流值必须回填到输入框，避免改别的东西时把 RPM 清零喵。
+    expect(screen.getByLabelText('Per-user RPM limit requests / minute')).toHaveValue('60')
+    expect(screen.getByLabelText('Model RPM limit requests / minute')).toHaveValue('600')
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(updateRequest).toHaveBeenCalledTimes(1))
+    expect(updateRequest.mock.calls[0][1]).toMatchObject({
+      user_rpm_limit: 60,
+      model_rpm_limit: 600,
+    })
+  })
+
+  test('an invalid RPM limit is rejected before the request', async () => {
+    renderDrawer({ model: makeModel(), scope: 'global' })
+    const updateRequest = vi.fn(async () => ({ data: { success: true } }))
+    apiClient.put = updateRequest
+    fireEvent.click(screen.getByText('Model Square'))
+    // 小数不是合法的每分钟请求数，保存前应给出指向具体字段的提示喵。
+    fireEvent.change(screen.getByLabelText('Model RPM limit requests / minute'), { target: { value: '1.5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        `Model RPM limit must be a whole number between 0 and 1000000`
+      )
+    )
+    expect(updateRequest).not.toHaveBeenCalled()
   })
 
   test('independent pricing without any price is rejected before the request', async () => {

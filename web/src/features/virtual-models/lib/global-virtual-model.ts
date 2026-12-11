@@ -133,6 +133,10 @@ export type GlobalVirtualModelDraft = {
   perCallPrice: string
   importable: boolean
   statsLevel: VirtualModelStatsLevel
+  // userRpmLimit 是每个用户每分钟最多请求数的文本草稿，单位：次/分钟，0 表示不限喵。
+  userRpmLimit: string
+  // modelRpmLimit 是该虚拟模型所有用户合计每分钟最多请求数的文本草稿，单位：次/分钟，0 表示不限喵。
+  modelRpmLimit: string
 }
 
 // parseVirtualModelSquareGroups 把响应里的注册地分组 JSON 数组文本解析成去重后的分组名列表喵。
@@ -217,6 +221,9 @@ export function createGlobalVirtualModelDraft(model?: VirtualModel | null): Glob
     importable: model?.importable ?? true,
     // 喵~防御：空统计级别按虚拟模型本身处理，与后端归一化口径保持一致喵。
     statsLevel: model?.stats_level === 'candidate' ? 'candidate' : 'virtual',
+    // RPM 限制缺省时回填 0（不限），与后端「零值即不限」的口径一致喵。
+    userRpmLimit: String(model?.user_rpm_limit ?? 0),
+    modelRpmLimit: String(model?.model_rpm_limit ?? 0),
   }
 }
 
@@ -241,6 +248,33 @@ function parsePriceText(priceText: string, fieldLabelKey: string, translate: Tra
     )
   }
   return parsedPrice
+}
+
+// parseRpmLimitText 把 RPM 输入解析成非负整数；空文本按零处理，非法文本抛出可展示的字段级错误喵。
+// 输入：RPM 文本、字段的 i18n 键、翻译函数；输出：解析后的请求数上限，单位：次/分钟喵。
+function parseRpmLimitText(rpmText: string, fieldLabelKey: string, translate: TranslateFunction): number {
+  // 去掉首尾空白，空串表示未填写，按不限处理喵。
+  const trimmedRpmText = rpmText.trim()
+  // 喵~防御：空串按零处理，避免 Number('') 之外的解析差异把未填项误判成非法输入喵。
+  if (trimmedRpmText === '') {
+    return 0
+  }
+  // Number 会把 "1e999" 解析成 Infinity，把 "1.5" 解析成小数，两种都必须拒绝喵。
+  const parsedRpmLimit = Number(trimmedRpmText)
+  // 喵~防御：非整数、负数与超过上限的取值一律拒绝，避免小数或越界值写入限流配置喵。
+  if (
+    !Number.isInteger(parsedRpmLimit) ||
+    parsedRpmLimit < 0 ||
+    parsedRpmLimit > MAX_VIRTUAL_MODEL_RPM_LIMIT
+  ) {
+    throw new Error(
+      translate('{{field}} must be a whole number between 0 and {{max}}', {
+        field: translate(fieldLabelKey),
+        max: MAX_VIRTUAL_MODEL_RPM_LIMIT,
+      })
+    )
+  }
+  return parsedRpmLimit
 }
 
 // GlobalVirtualModelFields 是全局专属字段的提交载荷，不含个人模型也有的基础字段喵。
@@ -291,6 +325,9 @@ export function validateGlobalVirtualModelDraft(
   if (draft.pricingMode === 'fixed' && perCallPrice <= 0 && inputPrice <= 0) {
     throw new Error(translate('Independent pricing requires a per-call price or an input price'))
   }
+  // 两项 RPM 限制逐个解析，字段名参与错误文案，方便管理员定位是哪一项填错了喵。
+  const userRpmLimit = parseRpmLimitText(draft.userRpmLimit, 'Per-user RPM limit', translate)
+  const modelRpmLimit = parseRpmLimitText(draft.modelRpmLimit, 'Model RPM limit', translate)
   return {
     alias: trimmedAlias,
     description: trimmedDescription,
@@ -305,5 +342,7 @@ export function validateGlobalVirtualModelDraft(
     per_call_price: perCallPrice,
     importable: draft.importable,
     stats_level: draft.statsLevel,
+    user_rpm_limit: userRpmLimit,
+    model_rpm_limit: modelRpmLimit,
   }
 }

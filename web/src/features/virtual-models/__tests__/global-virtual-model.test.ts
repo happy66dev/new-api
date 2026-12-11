@@ -14,6 +14,7 @@ import {
   MAX_VIRTUAL_MODEL_DESCRIPTION_LENGTH,
   MAX_VIRTUAL_MODEL_ICON_LENGTH,
   MAX_VIRTUAL_MODEL_PRICE_VALUE,
+  MAX_VIRTUAL_MODEL_RPM_LIMIT,
   MAX_VIRTUAL_MODEL_SQUARE_GROUP_COUNT,
   createGlobalVirtualModelDraft,
   isVirtualModelNameConflictError,
@@ -44,6 +45,9 @@ function makeDraft(overrides: Partial<GlobalVirtualModelDraft> = {}): GlobalVirt
     perCallPrice: '0',
     importable: true,
     statsLevel: 'virtual',
+    // 新建模型默认不限流，与后端「零值即不限」的口径一致喵。
+    userRpmLimit: '0',
+    modelRpmLimit: '0',
     ...overrides,
   }
 }
@@ -204,6 +208,17 @@ describe('createGlobalVirtualModelDraft', () => {
     expect(draft.pricingMode).toBe('candidate')
     expect(draft.statsLevel).toBe('virtual')
   })
+
+  test('restores stored RPM limits and defaults them to unlimited', () => {
+    // 已保存的限流值必须原样回填成文本草稿，避免抽屉一打开就被清零喵。
+    const storedDraft = createGlobalVirtualModelDraft(makeModel({ user_rpm_limit: 60, model_rpm_limit: 600 }))
+    expect(storedDraft.userRpmLimit).toBe('60')
+    expect(storedDraft.modelRpmLimit).toBe('600')
+    // 喵~防御：响应缺省这两项时回填 0，表示不限喵。
+    const freshDraft = createGlobalVirtualModelDraft(makeModel())
+    expect(freshDraft.userRpmLimit).toBe('0')
+    expect(freshDraft.modelRpmLimit).toBe('0')
+  })
 })
 
 describe('validateGlobalVirtualModelDraft', () => {
@@ -239,7 +254,59 @@ describe('validateGlobalVirtualModelDraft', () => {
       per_call_price: 0,
       importable: false,
       stats_level: 'candidate',
+      user_rpm_limit: 0,
+      model_rpm_limit: 0,
     })
+  })
+
+  test('accepts the RPM limits at the boundaries and always submits both fields', () => {
+    // 0 表示不限，上限值也应当被接受，两者都要写进提交载荷喵。
+    const unlimitedFields = validateGlobalVirtualModelDraft(
+      makeDraft({ userRpmLimit: '0', modelRpmLimit: '0' }),
+      fakeTranslate
+    )
+    expect(unlimitedFields.user_rpm_limit).toBe(0)
+    expect(unlimitedFields.model_rpm_limit).toBe(0)
+    const maxFields = validateGlobalVirtualModelDraft(
+      makeDraft({ userRpmLimit: String(MAX_VIRTUAL_MODEL_RPM_LIMIT), modelRpmLimit: '60' }),
+      fakeTranslate
+    )
+    expect(maxFields.user_rpm_limit).toBe(MAX_VIRTUAL_MODEL_RPM_LIMIT)
+    expect(maxFields.model_rpm_limit).toBe(60)
+  })
+
+  test('treats a blank RPM input as unlimited', () => {
+    // 喵~防御：空串按 0（不限）处理，避免未填项被当成非法输入挡住保存喵。
+    const fields = validateGlobalVirtualModelDraft(
+      makeDraft({ userRpmLimit: '  ', modelRpmLimit: '' }),
+      fakeTranslate
+    )
+    expect(fields.user_rpm_limit).toBe(0)
+    expect(fields.model_rpm_limit).toBe(0)
+  })
+
+  test('rejects fractional, oversized, negative, and non-numeric RPM values with a field-level error', () => {
+    // 每一项非法取值都必须指出具体字段名，方便管理员定位是哪一项填错了喵。
+    const invalidUserRpmValues = ['1.5', String(MAX_VIRTUAL_MODEL_RPM_LIMIT + 1), '-1', 'abc']
+    for (const invalidRpmLimit of invalidUserRpmValues) {
+      expect(() =>
+        validateGlobalVirtualModelDraft(makeDraft({ userRpmLimit: invalidRpmLimit }), fakeTranslate)
+      ).toThrow(
+        `{{field}} must be a whole number between 0 and {{max}}:${JSON.stringify({
+          field: 'Per-user RPM limit',
+          max: MAX_VIRTUAL_MODEL_RPM_LIMIT,
+        })}`
+      )
+    }
+    // 模型整体 RPM 使用同一套校验，但错误文案指向自己的字段名喵。
+    expect(() =>
+      validateGlobalVirtualModelDraft(makeDraft({ modelRpmLimit: '1e999' }), fakeTranslate)
+    ).toThrow(
+      `{{field}} must be a whole number between 0 and {{max}}:${JSON.stringify({
+        field: 'Model RPM limit',
+        max: MAX_VIRTUAL_MODEL_RPM_LIMIT,
+      })}`
+    )
   })
 
   test('accepts independent pricing when only the per-call price is set', () => {

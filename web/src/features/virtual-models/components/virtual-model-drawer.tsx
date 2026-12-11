@@ -51,6 +51,7 @@ import {
   type GlobalVirtualModelDraft,
 } from '../lib/global-virtual-model'
 import { VirtualModelPricingFields } from './virtual-model-pricing-fields'
+import { VirtualModelRateLimitFields } from './virtual-model-rate-limit-fields'
 import { VirtualModelSquareFields } from './virtual-model-square-fields'
 
 // VirtualModelDrawer 提供创建/编辑虚拟模型基本信息的一体化抽屉喵。
@@ -333,6 +334,12 @@ export function VirtualModelDrawer({
                     disabled={isSavingBasics}
                   />
                   <VirtualModelPricingFields
+                    draft={globalDraft}
+                    onChange={updateGlobalDraft}
+                    disabled={isSavingBasics}
+                  />
+                  {/* 限流配置与广场、定价字段放在同一选项卡，只在全局作用域出现喵。 */}
+                  <VirtualModelRateLimitFields
                     draft={globalDraft}
                     onChange={updateGlobalDraft}
                     disabled={isSavingBasics}
