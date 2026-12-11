@@ -33,6 +33,7 @@ import {
   getVirtualCandidateLabel,
   getVirtualCandidateSourceLabel,
   getVirtualErrorClassLabel,
+  getVirtualReasoningEffortLabel,
   getVirtualRuleFailureCountEntries,
   getVirtualUnhittableReasonLabel,
   isVirtualFreezeActive,
@@ -284,6 +285,17 @@ export function VirtualModelCandidateCard(props: {
     failureCountContent = <CandidateMetricList rows={failureCountRows} />
   }
 
+  // 推理强度展示值：被脱敏时提示已隐藏，未设置时提示不覆盖，否则显示等级文案喵。
+  let reasoningEffortValue: string
+  if (candidate.reasoning_effort_masked === true) {
+    reasoningEffortValue = t('Hidden')
+  } else {
+    reasoningEffortValue = getVirtualReasoningEffortLabel(
+      candidate.reasoning_effort,
+      t
+    )
+  }
+
   // 失败规则：缺失显示提示，空列表显示未配置，否则渲染规则表格喵。
   let failureRulesContent: ReactNode
   if (!candidate.failure_rules) {
@@ -367,6 +379,17 @@ export function VirtualModelCandidateCard(props: {
         </CandidateBlock>
         <CandidateBlock title={t('Candidate failure count')}>
           {failureCountContent}
+        </CandidateBlock>
+        <CandidateBlock title={t('Candidate reasoning effort')}>
+          <CandidateMetricList
+            rows={[
+              {
+                key: 'reasoning-effort',
+                label: t('Reasoning effort'),
+                value: reasoningEffortValue,
+              },
+            ]}
+          />
         </CandidateBlock>
       </div>
 

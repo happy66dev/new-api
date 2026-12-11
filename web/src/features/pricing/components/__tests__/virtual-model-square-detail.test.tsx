@@ -105,6 +105,8 @@ function makeDetail(
     importable: true,
     stats_level: 'virtual',
     square_groups: ['default', 'vip'],
+    user_rpm_limit: 0,
+    model_rpm_limit: 0,
     candidates: [makeCandidate()],
     ...overrides,
   }
@@ -385,6 +387,7 @@ describe('GlobalVirtualModelSquareDetail candidates', () => {
     ).toBeVisible()
     // 未配置的错误分类、冻结秒数与阈值显示「无」而不是空白喵。
     expect(within(ruleRows[1]).getAllByText('None')).toHaveLength(3)
+    // 断言规则 2 的状态码区间喵。
     expect(within(ruleRows[2]).getByText('500–524')).toBeVisible()
     expect(within(ruleRows[2]).getByText('Freeze candidate')).toBeVisible()
     expect(within(ruleRows[2]).getByText('60')).toBeVisible()
@@ -440,6 +443,117 @@ describe('GlobalVirtualModelSquareDetail candidates', () => {
       within(article).queryByText('Some information is hidden')
     ).not.toBeInTheDocument()
   })
+
+  it('shows the configured reasoning effort of a candidate', async () => {
+    mockedGetDetail.mockResolvedValue({
+      success: true,
+      data: makeDetail({
+        candidates: [
+          makeCandidate({
+            reasoning_effort: 'high',
+            reasoning_effort_masked: false,
+          }),
+        ],
+      }),
+    })
+    renderDetail()
+
+    const article = await screen.findByRole('article', { name: 'Candidate 1' })
+    // 已设置推理强度的候选展示等级文案，而不是覆盖提示喵。
+    const reasoningBlock = blockOf(article, 'Candidate reasoning effort')
+    expect(reasoningBlock.getByText('Reasoning effort')).toBeVisible()
+    expect(reasoningBlock.getByText('High')).toBeVisible()
+    expect(reasoningBlock.queryByText('Do not override')).toBeNull()
+    expect(reasoningBlock.queryByText('Hidden')).toBeNull()
+  })
+
+  it('shows that a candidate does not override the reasoning effort', async () => {
+    mockedGetDetail.mockResolvedValue({
+      success: true,
+      data: makeDetail({
+        candidates: [
+          makeCandidate({
+            reasoning_effort: '',
+            reasoning_effort_masked: false,
+          }),
+        ],
+      }),
+    })
+    renderDetail()
+
+    const article = await screen.findByRole('article', { name: 'Candidate 1' })
+    // 未设置推理强度时明确提示不覆盖调用方请求喵。
+    expect(
+      blockOf(article, 'Candidate reasoning effort').getByText('Do not override')
+    ).toBeVisible()
+  })
+
+  it('hides the reasoning effort of a masked candidate', async () => {
+    mockedGetDetail.mockResolvedValue({
+      success: true,
+      data: makeDetail({
+        candidates: [
+          makeCandidate({
+            // 脱敏时后端下发空串，前端只展示隐藏提示，不暴露等级喵。
+            reasoning_effort: '',
+            reasoning_effort_masked: true,
+          }),
+        ],
+      }),
+    })
+    renderDetail()
+
+    const article = await screen.findByRole('article', { name: 'Candidate 1' })
+    const reasoningBlock = blockOf(article, 'Candidate reasoning effort')
+    expect(reasoningBlock.getByText('Hidden')).toBeVisible()
+    expect(reasoningBlock.queryByText('Do not override')).toBeNull()
+  })
+})
+
+describe('GlobalVirtualModelSquareDetail rate limits', () => {
+  it('shows the per-user and model RPM limits', async () => {
+    mockedGetDetail.mockResolvedValue({
+      success: true,
+      data: makeDetail({ user_rpm_limit: 20, model_rpm_limit: 600 }),
+    })
+    renderDetail()
+
+    await screen.findByRole('article', { name: 'Candidate 1' })
+    // 两项上限分别展示，单位统一为每分钟请求数喵。
+    expect(screen.getByText('Per-user RPM limit')).toBeVisible()
+    expect(screen.getByText('20 requests/min')).toBeVisible()
+    expect(screen.getByText('Model RPM limit')).toBeVisible()
+    expect(screen.getByText('600 requests/min')).toBeVisible()
+    expect(screen.queryByText('Unlimited')).not.toBeInTheDocument()
+  })
+
+  it('shows unlimited when both RPM limits are zero', async () => {
+    mockedGetDetail.mockResolvedValue({
+      success: true,
+      data: makeDetail({ user_rpm_limit: 0, model_rpm_limit: 0 }),
+    })
+    renderDetail()
+
+    await screen.findByRole('article', { name: 'Candidate 1' })
+    // 零表示不限，两项都显示不限而不– 0喵。
+    expect(screen.getAllByText('Unlimited')).toHaveLength(2)
+    expect(screen.queryByText('0 requests/min')).not.toBeInTheDocument()
+  })
+
+  it('treats missing RPM limits from an older backend as unlimited', async () => {
+    mockedGetDetail.mockResolvedValue({
+      success: true,
+      data: makeDetail({
+        // 喵~防御：后端尚未上线该字段时按不限处理，避免渲染出空白–NaN喵。
+        user_rpm_limit: undefined as unknown as number,
+        model_rpm_limit: undefined as unknown as number,
+      }),
+    })
+    renderDetail()
+
+    await screen.findByRole('article', { name: 'Candidate 1' })
+    expect(screen.getAllByText('Unlimited')).toHaveLength(2)
+  })
 })
 
 describe('GlobalVirtualModelSquareDetail pricing', () => {
@@ -465,7 +579,7 @@ describe('GlobalVirtualModelSquareDetail pricing', () => {
       data: makeDetail({
         pricing_mode: 'fixed',
         fixed_prices: fixedPrices({ input_price: 2, output_price: 8 }),
-        // 实扣价 = 管理员填写金额 × 调用者分组倍率 1.5 喵。
+        // 实扣价 = 管理员填写金额× 调用者分组倍率 1.5 喵。
         fixed_prices_billed: fixedPrices({ input_price: 3, output_price: 12 }),
       }),
     })

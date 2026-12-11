@@ -211,6 +211,20 @@ export function GlobalVirtualModelSquareDetail(props: {
   const squareGroups = Array.isArray(detail.square_groups)
     ? detail.square_groups
     : []
+  // 每用户每分钟请求上限：缺失或非法值一律按 0（不限）处理，避免渲染出 NaN 喵。
+  const userRpmLimit =
+    typeof detail.user_rpm_limit === 'number' &&
+    Number.isFinite(detail.user_rpm_limit) &&
+    detail.user_rpm_limit > 0
+      ? Math.floor(detail.user_rpm_limit)
+      : 0
+  // 模型级每分钟请求上限：同样把缺失与非法值按 0（不限）处理喵。
+  const modelRpmLimit =
+    typeof detail.model_rpm_limit === 'number' &&
+    Number.isFinite(detail.model_rpm_limit) &&
+    detail.model_rpm_limit > 0
+      ? Math.floor(detail.model_rpm_limit)
+      : 0
   // 计费方式徽标：只有后端明确给出两种已知方式时才展示喵。
   let pricingModeLabel: string | null = null
   if (detail.pricing_mode === 'fixed') {
@@ -265,6 +279,37 @@ export function GlobalVirtualModelSquareDetail(props: {
             </div>
           </div>
         )}
+
+        {/* 频率限制与注册地分组同处详情头部区域，零表示不限喵。 */}
+        <div>
+          <h3 className='text-muted-foreground mb-1.5 text-xs font-medium'>
+            {t('Rate limits')}
+          </h3>
+          <div className='flex flex-wrap gap-x-6 gap-y-1.5'>
+            <div className='flex items-baseline gap-2'>
+              <span className='text-muted-foreground text-xs'>
+                {t('Per-user RPM limit')}
+              </span>
+              <span className='font-mono text-xs tabular-nums'>
+                {/* 零表示不限，正数按每分钟请求数展示喵。 */}
+                {userRpmLimit > 0
+                  ? t('{{count}} requests/min', { count: userRpmLimit })
+                  : t('Unlimited')}
+              </span>
+            </div>
+            <div className='flex items-baseline gap-2'>
+              <span className='text-muted-foreground text-xs'>
+                {t('Model RPM limit')}
+              </span>
+              <span className='font-mono text-xs tabular-nums'>
+                {/* 零表示不限，正数按每分钟请求数展示喵。 */}
+                {modelRpmLimit > 0
+                  ? t('{{count}} requests/min', { count: modelRpmLimit })
+                  : t('Unlimited')}
+              </span>
+            </div>
+          </div>
+        </div>
       </section>
 
       {/* 模型级导入开关为真时才显示导入入口喵。 */}

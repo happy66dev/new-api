@@ -101,6 +101,22 @@ const IMPORT_SKIP_REASON_MESSAGE_KEYS: Record<string, string> = {
     "This model has no available channel in the candidate's group",
 }
 
+/** 推理强度等级到 i18n 键的映射，键与后端下发的 reasoning_effort 取值一一对应喵。 */
+const REASONING_EFFORT_LABEL_KEYS: Record<string, string> = {
+  // 最低推理强度喵。
+  minimal: 'Minimal',
+  // 低推理强度喵。
+  low: 'Low',
+  // 中等推理强度喵。
+  medium: 'Medium',
+  // 高推理强度喵。
+  high: 'High',
+  // 超高推理强度喵。
+  xhigh: 'Extra high',
+  // 最高推理强度喵。
+  max: 'Max',
+}
+
 /** 导入错误码到 i18n 键的映射；重名错误码已在全局错误文案表登记，这里不重复登记喵。 */
 const IMPORT_ERROR_MESSAGE_KEYS: Record<string, string> = {
   // 模型级导入开关关闭喵。
@@ -193,6 +209,22 @@ export function getVirtualUnhittableReasonLabel(
       : undefined
   // 喵~防御：未知原因码不直接暴露后端原始值，统一显示中性文案喵。
   return t(labelKey ?? 'Currently unavailable')
+}
+
+/** 把候选下发的推理强度等级翻译成展示文案喵。 */
+export function getVirtualReasoningEffortLabel(
+  reasoningEffort: string | null | undefined,
+  t: TranslateFn
+): string {
+  // 喵~防御：非字符串输入（字段缺失或旧后端）按空值处理，避免调用 trim 报错喵。
+  const trimmed =
+    typeof reasoningEffort === 'string' ? reasoningEffort.trim() : ''
+  // 空串表示该候选没有覆盖推理强度，后端会把调用方的请求原样透传喵。
+  if (trimmed === '') return t('Do not override')
+  // 已知等级按语言展示，大小写不敏感，避免后端写成 XHigh 时漏翻喵。
+  const labelKey = REASONING_EFFORT_LABEL_KEYS[trimmed.toLowerCase()]
+  // 喵~防御：未知等级保留原始值便于排查，不直接显示空白喵。
+  return labelKey ? t(labelKey) : trimmed
 }
 
 /** 把候选来源翻译成中性文案，未知来源保留原始值喵。 */

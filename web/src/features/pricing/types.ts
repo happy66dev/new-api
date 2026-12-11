@@ -311,6 +311,10 @@ export type GlobalVirtualModelSquareCandidate = {
   importable: boolean
   /** 该候选是否有元素被脱敏喵。 */
   masked: boolean
+  /** 候选下发的推理强度等级（minimal / low / medium / high / xhigh / max）；未设置为空串喵。 */
+  reasoning_effort?: string
+  /** 普通用户查看且该候选把推理强度纳入脱敏时为 true，管理员恒为 false喵。 */
+  reasoning_effort_masked?: boolean
   /** 候选价格；被脱敏或不可用时缺失喵。 */
   price?: GlobalVirtualModelSquareCandidatePrice | null
   /** 候选实况；被脱敏或不可用时缺失喵。 */
@@ -347,6 +351,10 @@ export type GlobalVirtualModelSquareDetail = {
   stats_level: string
   /** 注册地分组喵。 */
   square_groups: string[]
+  /** 每个用户每分钟的请求上限，单位：次/分钟；0 表示不限喵。 */
+  user_rpm_limit: number
+  /** 该虚拟模型所有用户合计每分钟的请求上限，单位：次/分钟；0 表示不限喵。 */
+  model_rpm_limit: number
   /** 候选详情列表，按链上顺序排列喵。 */
   candidates: GlobalVirtualModelSquareCandidate[]
 }
