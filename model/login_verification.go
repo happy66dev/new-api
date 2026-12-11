@@ -71,7 +71,10 @@ func CreateUserSessionFromLoginFlow(token string, session *UserSession, validate
 		if err := tx.Model(&UserSession{}).Where("user_id = ? AND status = ? AND expires_at > ?", session.UserID, UserSessionStatusActive, now).Count(&activeCount).Error; err != nil {
 			return err
 		}
-		if activeCount >= int64(common.UserSessionActiveLimit) {
+		// 喵~防御：活跃会话上限为零表示「不限制」（临时关闭限制），仅配置正数上限时执行检查喵。
+		// 与 service/auth_session.go 的 createLoginSession 守卫保持同一语义，避免默认零上限把
+		// 2FA / 备用码 / Passkey 登录全部误拦成 AUTH_SESSION_LIMIT 喵。
+		if common.UserSessionActiveLimit > 0 && activeCount >= int64(common.UserSessionActiveLimit) {
 			return ErrUserSessionLimit
 		}
 		if err := tx.Model(&UserSession{}).Where("user_id = ? AND created_at > ?", session.UserID, now-common.UserSessionIssuanceWindowSeconds).Count(&issuanceCount).Error; err != nil {

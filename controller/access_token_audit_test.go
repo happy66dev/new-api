@@ -440,6 +440,16 @@ func newAuditTestDatabase(t *testing.T, kind, dsn string) (*gorm.DB, string) {
 		path := t.TempDir() + "/audit.db"
 		db, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
 		require.NoError(t, err)
+		// Windows 上句柄未释放时 TempDir 的 RemoveAll 必然失败,故立即注册
+		// t.Cleanup 关闭连接池(与下方非 sqlite 分支的既有写法对齐)。
+		// t.Cleanup 按 LIFO 执行:TempDir 的 RemoveAll 注册最早、最后执行,
+		// 因此这里的关闭先于 RemoveAll。喵
+		t.Cleanup(func() {
+			connection, err := db.DB()
+			if err == nil {
+				_ = connection.Close()
+			}
+		})
 		return db, path
 	}
 	require.NotEmpty(t, dsn)
@@ -683,6 +693,13 @@ func TestAuditDatabaseMatrix(t *testing.T) {
 					for range 2 {
 						require.NoError(t, model.InitDB())
 						require.NoError(t, model.InitLogDB())
+						// InitDB 每轮都会用新连接池覆盖 model.DB,旧池就此失联。
+						// Windows 上未关闭的 SQLite 句柄会让 TempDir 的 RemoveAll
+						// 必然失败,故为每轮新开的连接池注册关闭清理。
+						// InitLogDB 此处(LOG_SQL_DSN 为空)只是让 LOG_DB 指向同一池。喵
+						connection, err := model.DB.DB()
+						require.NoError(t, err)
+						t.Cleanup(func() { _ = connection.Close() })
 					}
 					if !upgrade {
 						require.NoError(t, db.Create(&model.User{Username: "fresh-owner", Password: "placeholder", AffCode: "fresh-aff"}).Error)
