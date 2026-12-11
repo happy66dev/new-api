@@ -70,13 +70,31 @@ func TouchStatusCheckProbePassiveActivity(group string, timestamp int64) error {
 	if updated.RowsAffected > 0 {
 		return nil
 	}
-	return session.Clauses(clause.OnConflict{
+	// 喵~防御：DoNothing 插入在 MySQL 上 RowsAffected==0 有两种含义（成功静默插入 / 唯一键被并发占掉），
+	// 无论哪种都直接按「已存在」处理；插入失败时 Error 会先行返回，这里不做二次判断喵。
+	inserted := session.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "group"}},
 		DoNothing: true,
 	}).Create(&StatusCheckProbeState{
 		Group:         group,
 		LastPassiveAt: timestamp,
-	}).Error
+	})
+	if inserted.Error != nil {
+		return inserted.Error
+	}
+	// 喵~防御：INSERT 被并发的先到者占掉时（RowsAffected==0），上面那次 UPDATE 的增量丢失，
+	// 回放一次与首步完全同语义的 UPDATE 把它补回来；CASE 保证 last_passive_at 只前进不回退喵。
+	// 回放沿用 SkipDefaultTransaction 的普通 UPDATE，不引入事务或行锁；命中 0 行（行又被删除）时
+	// 按 fire-and-forget 处理，不依赖其 RowsAffected 做二次决策喵。
+	if inserted.RowsAffected == 0 {
+		replayed := session.Model(&StatusCheckProbeState{}).
+			Where(commonGroupCol+" = ?", group).
+			Update("last_passive_at", gorm.Expr("CASE WHEN last_passive_at < ? THEN ? ELSE last_passive_at END", timestamp, timestamp))
+		if replayed.Error != nil {
+			return replayed.Error
+		}
+	}
+	return nil
 }
 
 // RecordStatusCheckProbeResult increments the automatic-probe backoff count.
@@ -103,12 +121,37 @@ func RecordStatusCheckProbeResult(group string, timestamp int64) error {
 	if updated.RowsAffected > 0 {
 		return nil
 	}
-	return session.Clauses(clause.OnConflict{
+	// 喵~防御：DoNothing 插入在 MySQL 上 RowsAffected==0 有两种含义（成功静默插入 / 唯一键被并发占掉），
+	// 无论哪种都直接按「已存在」处理；插入失败时 Error 会先行返回，这里不做二次判断喵。
+	inserted := session.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "group"}},
 		DoNothing: true,
 	}).Create(&StatusCheckProbeState{
 		Group:                 group,
 		LastProbeAt:           timestamp,
 		ConsecutiveProbeCount: 1,
-	}).Error
+	})
+	if inserted.Error != nil {
+		return inserted.Error
+	}
+	// 喵~防御：INSERT 被并发的先到者占掉时（RowsAffected==0），上面那次 UPDATE 的增量丢失，
+	// 回放一次与首步完全同语义的 UPDATE 把它补回来喵。
+	// map 键按字母序排列时 consecutive_probe_count 排在 last_probe_at 之前：MySQL 的 SET 从左到右
+	// 求值且能看到新值，必须让依赖旧 last_probe_at 的 CASE 先求值，才能保住三方言一致的「重置为 1」语义喵。
+	// 回放沿用 SkipDefaultTransaction 的普通 UPDATE，不引入事务或行锁；命中 0 行时按 fire-and-forget
+	// 处理，不依赖其 RowsAffected 做二次决策喵。
+	if inserted.RowsAffected == 0 {
+		replayed := session.Model(&StatusCheckProbeState{}).
+			Where(commonGroupCol+" = ?", group).
+			Updates(map[string]any{
+				"last_probe_at": timestamp,
+				"consecutive_probe_count": gorm.Expr(
+					"CASE WHEN last_passive_at > last_probe_at THEN 1 ELSE consecutive_probe_count + 1 END",
+				),
+			})
+		if replayed.Error != nil {
+			return replayed.Error
+		}
+	}
+	return nil
 }

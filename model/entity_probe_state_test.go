@@ -1,6 +1,7 @@
 package model
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -106,4 +107,84 @@ func setupEntityProbeStateTestDB(t *testing.T) {
 	t.Helper()
 	require.NoError(t, DB.AutoMigrate(&EntityProbeState{}))
 	require.NoError(t, DB.Exec("DELETE FROM entity_probe_states").Error)
+}
+
+// TestRecordEntityProbeCountsStatementShape 验证批量探测计数写入的语句形态与冻结写入同一口径喵。
+// 冷启动（行不存在）发 1 条 UPDATE（0 行命中）+ 1 条 DoNothing 插入；行已存在只发 1 条 UPDATE；
+// 全程不得出现 ON CONFLICT DO UPDATE（PostgreSQL 对旧列引用判 42702）与显式事务喵。
+func TestRecordEntityProbeCountsStatementShape(t *testing.T) {
+	setupEntityProbeStateTestDB(t)
+
+	recorder := withStatementRecorder(t)
+	// 冷启动：1 条 UPDATE + 1 条 INSERT，无 DO UPDATE、无 BEGIN 喵。
+	require.NoError(t, RecordEntityProbeCounts(nil, []EntityProbeCount{{
+		Scope:        EntityProbeScopeUpstream,
+		EntityID:     41,
+		OwnerUserID:  1,
+		RequestCount: 1,
+		SuccessCount: 1,
+		LastAt:       1000,
+		LastSuccess:  true,
+	}}))
+	require.Equal(t, 1, recorder.countPrefix("UPDATE"))
+	require.Equal(t, 1, recorder.countPrefix("INSERT"))
+	require.False(t, recorder.containsSubstring("DO UPDATE"))
+	require.Zero(t, recorder.countPrefix("BEGIN"))
+	require.False(t, recorder.containsSubstring("FOR UPDATE"))
+
+	// 行已存在：只发 1 条 UPDATE，不再插入喵。
+	recorder.reset()
+	require.NoError(t, RecordEntityProbeCounts(nil, []EntityProbeCount{{
+		Scope:        EntityProbeScopeUpstream,
+		EntityID:     41,
+		OwnerUserID:  1,
+		RequestCount: 1,
+		SuccessCount: 1,
+		LastAt:       2000,
+		LastSuccess:  true,
+	}}))
+	require.Equal(t, 1, recorder.countPrefix("UPDATE"))
+	require.Zero(t, recorder.countPrefix("INSERT"))
+	require.False(t, recorder.containsSubstring("DO UPDATE"))
+	require.Zero(t, recorder.countPrefix("BEGIN"))
+
+	state, err := GetEntityProbeState(EntityProbeScopeUpstream, 41)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), state.RequestCount)
+	require.Equal(t, int64(2000), state.LastAt)
+}
+
+// TestRecordEntityProbeCountsConcurrentFirstInsertLosesNoIncrement 验证冷启动并发首插不丢增量喵。
+// 两步形态里，落败方（INSERT 命中唯一键）回放一次 UPDATE 补回增量；每轮清空表后 8 个写者并发，
+// 最终 RequestCount 必须等于并发数，回归时若删掉回放语句该断言会失败喵。
+func TestRecordEntityProbeCountsConcurrentFirstInsertLosesNoIncrement(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&EntityProbeState{}))
+
+	const writers = 8
+	const rounds = 20
+	var waitGroup sync.WaitGroup
+	for round := range rounds {
+		// 每轮清空表，让 8 个写者全部走冷启动路径喵。
+		require.NoError(t, DB.Exec("DELETE FROM entity_probe_states").Error)
+		for index := range writers {
+			waitGroup.Go(func() {
+				require.NoError(t, RecordEntityProbeCounts(nil, []EntityProbeCount{{
+					Scope:        EntityProbeScopeUpstream,
+					EntityID:     int64(51 + round),
+					OwnerUserID:  1,
+					RequestCount: 1,
+					SuccessCount: 1,
+					LastAt:       int64(1000 + index),
+					LastSuccess:  true,
+				}}))
+			})
+		}
+		waitGroup.Wait()
+
+		state, err := GetEntityProbeState(EntityProbeScopeUpstream, int64(51+round))
+		require.NoError(t, err)
+		// 每个写者贡献 1 次请求与 1 次成功，任何一路落败且回放缺失都会让计数小于 8 喵。
+		require.Equal(t, int64(writers), state.RequestCount)
+		require.Equal(t, int64(writers), state.SuccessCount)
+	}
 }
