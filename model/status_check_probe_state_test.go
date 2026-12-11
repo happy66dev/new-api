@@ -1,6 +1,7 @@
 package model
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -79,4 +80,35 @@ func TestStatusCheckProbeStateColdStartRecordsProbe(t *testing.T) {
 	states, err = GetStatusCheckProbeStates([]string{"cold"})
 	require.NoError(t, err)
 	assert.Equal(t, 2, states["cold"].ConsecutiveProbeCount)
+}
+
+// TestStatusCheckProbeStateConcurrentFirstInsertLosesNoIncrement 验证并发首次插入不丢增量喵。
+// 两处写入在三步形态里，并发的落败方在 DoNothing 插入命中唯一键后会回放一次 UPDATE 补回增量；
+// 这里用并发数与最终计数相等来固定该语义，回归时若删掉回放语句该断言会失败喵。
+// 只覆盖 RecordStatusCheckProbeResult：TouchStatusCheckProbePassiveActivity 的回放共用同一结构，
+// 且其冷启动落败方不产生可从外部观测的计数增量（last_passive_at 由先到者的较大值保留）喵。
+func TestStatusCheckProbeStateConcurrentFirstInsertLosesNoIncrement(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.AutoMigrate(&StatusCheckProbeState{}))
+	truncateTables(t)
+
+	const concurrency = 8
+	const rounds = 20
+	for round := range rounds {
+		// 每轮清空表，回到冷启动形态：所有写入方都从空表出发喵。
+		require.NoError(t, DB.Exec("DELETE FROM status_check_probe_states").Error)
+
+		var waitGroup sync.WaitGroup
+		for index := range concurrency {
+			waitGroup.Go(func() {
+				require.NoError(t, RecordStatusCheckProbeResult("concurrent-cold", int64(1000+index)))
+			})
+		}
+		waitGroup.Wait()
+
+		var stored StatusCheckProbeState
+		require.NoError(t, DB.Where(commonGroupCol+" = ?", "concurrent-cold").First(&stored).Error)
+		// 首次插入记 1 次，其余并发尝试各自回放一次，总数必须等于并发数喵。
+		assert.Equal(t, concurrency, stored.ConsecutiveProbeCount, "round %d", round)
+	}
 }

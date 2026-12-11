@@ -95,11 +95,10 @@ func RecordEntityProbeCounts(ctx context.Context, counts []EntityProbeCount) err
 		hasFailure := count.HasFailure && count.LastFailureAt > 0
 		lastFailureAtForInsert := int64(0)
 		lastFailureErrorForInsert := ""
-		// 喵~防御：DoUpdates 只写显式列；本批没有失败时**直接不列出**失败列，
-		// 旧失败信息自然保留。这比 CASE WHEN 更可移植——ON CONFLICT 的
 		// 喵~防御：这里刻意不用 ON CONFLICT DO UPDATE 做自增——DO UPDATE 里任何对旧列的引用
-		// 在 PostgreSQL 上都会被判为歧义（42702：新行与旧行同名），而 MySQL 5.7 又不支持
-		// 表限定引用；拆成普通 UPDATE + 缺失时 INSERT 两步，三方言都合法且仍是单行原子写喵。
+		// 在 PostgreSQL 上都会被判为歧义（42702：新行与旧行同名），且该错误在计划分析阶段抛出，
+		// 表里没有行也照样失败；表限定写法三方言可用，但已合入的多步形态按终审决议（调查报告 §2.5）维持不重写。
+		// 拆成普通 UPDATE + 缺失时 INSERT + 冲突落败时回放 UPDATE，三方言都合法喵。
 		updates := map[string]any{
 			"last_at":         count.LastAt,
 			"last_success":    count.LastSuccess,
@@ -126,7 +125,7 @@ func RecordEntityProbeCounts(ctx context.Context, counts []EntityProbeCount) err
 		if updated.RowsAffected > 0 {
 			continue
 		}
-		// 行不存在：用 DoNothing 占位插入，并发对手抢先插入时本次静默放弃，计数由对手负责喵。
+		// 行不存在：用 DoNothing 占位插入；并发对手抢先建行时本次增量被吞，必须回放补回喵。
 		inserted := session.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "scope"}, {Name: "entity_id"}},
 			DoNothing: true,
@@ -144,8 +143,22 @@ func RecordEntityProbeCounts(ctx context.Context, counts []EntityProbeCount) err
 			RequestCount:     count.RequestCount,
 			SuccessCount:     count.SuccessCount,
 		})
-		if inserted.Error != nil && firstError == nil {
-			firstError = inserted.Error
+		if inserted.Error != nil {
+			if firstError == nil {
+				firstError = inserted.Error
+			}
+			continue
+		}
+		// 回放：INSERT 命中唯一键（RowsAffected==0）说明对手抢先建行，上面的 UPDATE 增量落空；
+		// 直接复用同一份 updates map 再执行一次同语义 UPDATE 补回增量。复用 map 保住了
+		// 「无失败批不写失败列」的条件结构，重建 map 会误清既有失败历史喵。
+		if inserted.RowsAffected == 0 {
+			replayed := session.Model(&EntityProbeState{}).
+				Where("scope = ? AND entity_id = ?", count.Scope, count.EntityID).
+				Updates(updates)
+			if replayed.Error != nil && firstError == nil {
+				firstError = replayed.Error
+			}
 		}
 	}
 	return firstError

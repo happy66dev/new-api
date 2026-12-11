@@ -609,10 +609,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	recordVirtualModelSuccessUsage(ctx, billingUsage)
 
 	// 候选级首字耗时（毫秒），候选尝试序列展示该成功候选自己的首字（模型级口径）喵。
-	firstByteMs := int64(0)
-	if relayInfo.HasSendResponse() {
-		firstByteMs = relayInfo.FirstResponseTime.Sub(relayInfo.StartTime).Milliseconds()
-	}
+	// 伪流下取上游首帧到达，其它模式取写响应时刻喵。
+	firstByteMs := relayInfo.FirstTokenLatencyMs()
 	// 候选级总耗时（毫秒），候选尝试序列展示该成功候选自己的耗时（模型级口径）喵。
 	candidateUseTimeMs := time.Since(relayInfo.StartTime).Milliseconds()
 	// 虚拟模型 internal 候选成功：日志主字段（总耗时列与首字列）改请求级（所有候选时间总和），候选尝试序列保持模型级喵。

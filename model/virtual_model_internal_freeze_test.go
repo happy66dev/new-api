@@ -247,7 +247,8 @@ func TestRecordVirtualModelInternalFailureStatementEconomy(t *testing.T) {
 func TestRecordVirtualModelInternalFailureThresholdOneSingleStatement(t *testing.T) {
 	truncateTables(t)
 	require.NoError(t, DB.AutoMigrate(&VirtualModelInternalFreezeState{}))
-	truncateTables(t)
+	// truncateTables 不清理冻结表（task_cas_test.go 清单缺项），-run 子集下会吃到前序用例残留喵。
+	require.NoError(t, DB.Exec("DELETE FROM virtual_model_internal_freeze_states").Error)
 
 	recorder := withStatementRecorder(t)
 	tripped, err := RecordVirtualModelInternalFailure(7, 22, 1, 3000, "upstream_server_error", 1000)
@@ -326,6 +327,10 @@ func TestUpsertVirtualModelCustomFreezeStateStatementShape(t *testing.T) {
 	truncateTables(t)
 	require.NoError(t, DB.AutoMigrate(&VirtualModelCustomFreezeState{}))
 	truncateTables(t)
+	// 喵~防御：truncateTables 的清理清单里没有 virtual_model_custom_freeze_states，
+	// 且本文件对自定义表的既有 DELETE 为 0 处；用例开头先显式清一次，
+	// 避免接真库或 -count>=2 时上一轮残留的 (owner, digest) 行污染语句形态断言喵。
+	require.NoError(t, DB.Exec("DELETE FROM virtual_model_custom_freeze_states").Error)
 
 	recorder := withStatementRecorder(t)
 	require.NoError(t, UpsertVirtualModelCustomFreezeState(7, "digest-shape", 2000, "rate_limited", 1000))
@@ -352,7 +357,8 @@ func TestUpsertVirtualModelCustomFreezeStateStatementShape(t *testing.T) {
 func TestUpsertVirtualModelFreezeStateConcurrentFirstInsertLosesNoIncrement(t *testing.T) {
 	truncateTables(t)
 	require.NoError(t, DB.AutoMigrate(&VirtualModelInternalFreezeState{}))
-	truncateTables(t)
+	// truncateTables 不清理冻结表（task_cas_test.go 清单缺项），-run 子集下会吃到前序用例残留喵。
+	require.NoError(t, DB.Exec("DELETE FROM virtual_model_internal_freeze_states").Error)
 
 	const concurrency = 8
 	var waitGroup sync.WaitGroup

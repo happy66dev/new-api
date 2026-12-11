@@ -1230,8 +1230,9 @@ func UpsertVirtualModelCustomFreezeStateWithDB(database *gorm.DB, ownerUserID in
 	if database == nil {
 		return errors.New("virtual model database is unavailable")
 	}
-	// 喵~防御：刻yi不用 ON CONFLICT DO UPDATE 引用旧列——PostgreSQL 会把 DO UPDATE 里未限定的旧列判为歧义
-	// （SQLSTATE 42702），而该错误在计划分析阶段抛出，表里没有行也照样失败；MySQL 5.7 又不接受表限定写法。
+	// 喵~防御：刻意不用 ON CONFLICT DO UPDATE 引用旧列——PostgreSQL 会把 DO UPDATE 里未限定的旧列判为歧义
+	// （SQLSTATE 42702），且该错误在计划分析阶段抛出，表里没有行也照样失败；MySQL 5.7.44 实测接受表限定旧列
+	// （仅不接受 INSERT INTO t AS alias 的表别名语法），已合入的多步形态按终审决议不重写喵。
 	// 因此拆成「普通 UPDATE → 缺失则 INSERT ... DO NOTHING → 回放一次 UPDATE」三步，三方言都合法喵。
 	session := database.Session(&gorm.Session{SkipDefaultTransaction: true})
 	trimmedFailureClass := strings.TrimSpace(failureClass)
@@ -1304,8 +1305,8 @@ func RecordVirtualModelCustomFailureWithDB(database *gorm.DB, ownerUserID int, i
 	session := database.Session(&gorm.Session{SkipDefaultTransaction: true})
 	// 阈值 1 表示每次计数都触发：无需读计数，一条 upsert 直接落地并返回 true喵。
 	if threshold <= 1 {
-		// 喵~防御：刻yi不用 ON CONFLICT DO UPDATE 引用旧列——PostgreSQL 会判歧义（42702），
-		// 而 MySQL 5.7 不支持表限定引用；拆成普通 UPDATE + 按需 INSERT 则三方言都合法喵。
+		// 喵~防御：刻意不用 ON CONFLICT DO UPDATE 引用旧列——PostgreSQL 会判歧义（42702），
+		// 表限定写法三方言可用，此处沿用已合入的多步形态喵；拆成普通 UPDATE + 按需 INSERT 则三方言都合法喵。
 		updated := session.Model(&VirtualModelCustomFreezeState{}).
 			Where("owner_user_id = ? AND identity_digest = ?", ownerUserID, identityDigest).
 			Updates(map[string]any{

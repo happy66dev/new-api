@@ -311,16 +311,6 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 candidateRelayLoop:
 	for {
-		// 虚拟候选每次 try 都重置性能采样起点：失败规则 retry 会复用同一个 RelayInfo，
-		// 不重置就会让延迟与首字节跨 try 累加；普通请求的 RelayInfo 生命周期与请求一致，无需处理喵。
-		if _, isVirtualCandidateRequest := middleware.GetActiveVirtualModelCandidateAttempt(c); isVirtualCandidateRequest {
-			// 把本次 try 的起点写进 relayInfo，成功与失败样本都会以它为计时基准喵。
-			relayInfo.PerfAttemptStartTime = time.Now()
-			// 上一 try 的伪流真实窗口不能带入重试，否则本次样本会复用旧窗口喵。
-			relayInfo.PerfUpstreamStreamStartTime = time.Time{}
-			// 结束时刻同样清零，避免只清起点后与新起点组成跨 try 的假窗口喵。
-			relayInfo.PerfUpstreamStreamEndTime = time.Time{}
-		}
 		retryParam := &service.RetryParam{
 			Ctx:         c,
 			TokenGroup:  relayInfo.TokenGroup,
@@ -333,6 +323,17 @@ candidateRelayLoop:
 
 		for ; ; retryParam.IncreaseRetry() {
 			relayInfo.RetryIndex = retryParam.GetRetry()
+			// 虚拟候选每次 try 都重置性能采样起点：外层失败规则 retry 与本层原生渠道 retry 都会复用同一个
+			// RelayInfo，不重置就会让延迟与首字节跨 try 累加；普通请求的 RelayInfo 生命周期与请求一致，无需处理喵。
+			if _, isVirtualCandidateRequest := middleware.GetActiveVirtualModelCandidateAttempt(c); isVirtualCandidateRequest {
+				// 把本次 try 的起点写进 relayInfo，成功与失败样本都会以它为计时基准喵。
+				relayInfo.PerfAttemptStartTime = time.Now()
+				// 上一 try 的伪流真实窗口不能带入重试，否则本次样本会复用旧窗口——
+				// 首帧打点有 IsZero 守卫（stream_scanner.go），陈旧起点会让成功 try 引用失败 try 的首帧喵。
+				relayInfo.PerfUpstreamStreamStartTime = time.Time{}
+				// 结束时刻同样清零，避免只清起点后与新起点组成跨 try 的假窗口喵。
+				relayInfo.PerfUpstreamStreamEndTime = time.Time{}
+			}
 			// 请求级上游尝试预算：候选数 × 规则重试 × 循环轮 × 原生重试会相乘成数千次尝试，
 			// 每次都要付网络+计费+DB 成本；预算耗尽即停止重试，保留最后一次真实上游错误喵。
 			if !middleware.ConsumeVirtualModelUpstreamAttempt(c) {

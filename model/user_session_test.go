@@ -653,3 +653,68 @@ func TestPasswordResetBumpsAuthVersionAndRevokesSessions(t *testing.T) {
 	assert.Equal(t, UserSessionStatusRevoked, storedSession.Status)
 	assert.Equal(t, "password_reset", storedSession.RevokedReason)
 }
+
+// TestCreateUserSessionFromLoginFlowAllowsZeroActiveLimit 锁死「活跃会话上限为零表示不限制」：
+// 默认配置（UserSessionActiveLimit=0）下已存在 2 个活跃会话，2FA / 备用码 / Passkey 登录
+// 走的 CreateAuthFlow(Purpose=AuthFlowPurposeLoginVerification) + CreateUserSessionFromLoginFlow
+// 路径必须成功创建会话，不得误报 ErrUserSessionLimit（即 409 AUTH_SESSION_LIMIT）喵。
+func TestCreateUserSessionFromLoginFlowAllowsZeroActiveLimit(t *testing.T) {
+	setupUserSessionTest(t)
+	now := time.Now().Unix()
+	createUserSessionTestUser(t, 1012, 1)
+	require.NoError(t, CreateUserSession(newTestUserSession("login-flow-limit-zero-one", 1012, now)))
+	require.NoError(t, CreateUserSession(newTestUserSession("login-flow-limit-zero-two", 1012, now)))
+
+	token, _, err := CreateAuthFlow(AuthFlowCreate{
+		Purpose:   AuthFlowPurposeLoginVerification,
+		UserId:    1012,
+		ExpiresAt: time.Now().Add(time.Minute),
+	})
+	require.NoError(t, err)
+	session := newTestUserSession("login-flow-limit-zero-new", 1012, now)
+	require.NoError(t, CreateUserSessionFromLoginFlow(token, session, func(_ *AuthFlow, _ *UserVerificationState) error { return nil }))
+
+	created, err := GetUserSessionBySID(session.SID)
+	require.NoError(t, err)
+	assert.Equal(t, UserSessionStatusActive, created.Status)
+	activeCount, err := CountActiveUserSessions(1012, now)
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, activeCount)
+}
+
+// TestCreateUserSessionFromLoginFlowRejectsPositiveActiveLimit 锁死守卫只对正数上限生效：
+// 上限为 1 且已有 1 个活跃会话时，登录验证路径必须拒绝并返回 ErrUserSessionLimit，且不得留下新会话；
+// 同一用例内清空活跃会话后（0 个活跃 + 上限 1）必须允许创建喵。
+func TestCreateUserSessionFromLoginFlowRejectsPositiveActiveLimit(t *testing.T) {
+	setupUserSessionTest(t)
+	// 仅本用例内把活跃上限置为正数；签发次数上限保持默认 100 不受影响喵。
+	common.UserSessionActiveLimit = 1
+	now := time.Now().Unix()
+	createUserSessionTestUser(t, 1013, 1)
+	require.NoError(t, CreateUserSession(newTestUserSession("login-flow-limit-one-existing", 1013, now)))
+
+	token, _, err := CreateAuthFlow(AuthFlowCreate{
+		Purpose:   AuthFlowPurposeLoginVerification,
+		UserId:    1013,
+		ExpiresAt: time.Now().Add(time.Minute),
+	})
+	require.NoError(t, err)
+	err = CreateUserSessionFromLoginFlow(token, newTestUserSession("login-flow-limit-one-new", 1013, now), func(_ *AuthFlow, _ *UserVerificationState) error { return nil })
+	assert.ErrorIs(t, err, ErrUserSessionLimit)
+	var activeCount int64
+	require.NoError(t, DB.Model(&UserSession{}).Where("user_id = ? AND status = ?", 1013, UserSessionStatusActive).Count(&activeCount).Error)
+	assert.EqualValues(t, 1, activeCount, "被拒绝的登录不得留下新会话喵")
+
+	require.NoError(t, DB.Exec("DELETE FROM user_sessions").Error)
+	token, _, err = CreateAuthFlow(AuthFlowCreate{
+		Purpose:   AuthFlowPurposeLoginVerification,
+		UserId:    1013,
+		ExpiresAt: time.Now().Add(time.Minute),
+	})
+	require.NoError(t, err)
+	session := newTestUserSession("login-flow-limit-one-retry", 1013, now)
+	require.NoError(t, CreateUserSessionFromLoginFlow(token, session, func(_ *AuthFlow, _ *UserVerificationState) error { return nil }))
+	created, err := GetUserSessionBySID(session.SID)
+	require.NoError(t, err)
+	assert.Equal(t, UserSessionStatusActive, created.Status)
+}

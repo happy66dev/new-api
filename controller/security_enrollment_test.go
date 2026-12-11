@@ -89,6 +89,13 @@ func setupSecurityEnrollmentTest(t *testing.T) (*model.User, service.AuthIdentit
 		if err == nil {
 			_ = connection.Close()
 		}
+		// 第二重保险:对 logDB 也执行关闭。*sql.DB 的 Close 幂等,与
+		// newAuditTestDatabase 内部注册的清理(另一处新加的 sqlite 关闭)互为
+		// 冗余防护,双关闭安全。喵
+		logConnection, logErr := logDB.DB()
+		if logErr == nil {
+			_ = logConnection.Close()
+		}
 	})
 	password, err := common.Password2Hash("enrollment-password")
 	require.NoError(t, err)
