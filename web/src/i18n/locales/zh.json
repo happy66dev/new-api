@@ -7646,6 +7646,25 @@
     "Not in pricing table: {{names}}": "不在定价表中：{{names}}",
     "Select groups": "选择分组",
     "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.": "模型广场的分组筛选会先列出未分类分组，再按分类标题分别展示。每个分组最多属于一个分类；没有分组的分类不会被保存。",
-    "Uncategorized": "未分类"
+    "Uncategorized": "未分类",
+    "Reasoning effort override": "推理强度覆盖",
+    "Do not override": "不覆盖",
+    "Minimal": "最低",
+    "Low": "低",
+    "Extra high": "极高",
+    "Max": "最高",
+    "Quick presets": "快捷预设",
+    "Overrides the reasoning effort of a request when this candidate is used.": "该候选被使用时，覆盖请求中的推理强度。",
+    "When this candidate serves a request, its reasoning effort replaces the value sent by the client. Leave it at Do not override to keep the client value. If the request explicitly turns thinking off, that choice is respected and no override is applied.": "该候选处理请求时，其推理强度会替换客户端发送的取值。保持「不覆盖」则沿用客户端的取值。若请求明确关闭了思考，将尊重该选择，不应用覆盖。",
+    "Per-user RPM limit": "每用户 RPM 限制",
+    "Model RPM limit": "模型 RPM 限制",
+    "requests / minute": "请求 / 分钟",
+    "Limit how many requests this model accepts per minute": "限制该模型每分钟接受的请求数量",
+    "Maximum requests per minute for a single user of this model.": "单个用户对该模型每分钟最多发起的请求数。",
+    "Maximum requests per minute for this model across all users.": "该模型所有用户合计每分钟最多发起的请求数。",
+    "Range: 0 to 1000000. 0 means unlimited. Both limits are additional restrictions applied on top of the site-wide rate limits and the per-user-group rate limits, so the effective limit is the most restrictive one.": "取值范围 0 到 1000000，0 表示不限。两项限制都是在站点级限流与用户分组限流之外叠加的限制，最终生效的是其中最严格的一项。",
+    "{{field}} must be a whole number between 0 and {{max}}": "{{field}} 必须是 0 到 {{max}} 之间的整数",
+    "Candidate reasoning effort": "候选推理强度",
+    "{{count}} requests/min": "每分钟 {{count}} 次请求"
   }
 }

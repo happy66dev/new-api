@@ -7646,6 +7646,25 @@
     "Not in pricing table: {{names}}": "Отсутствует в таблице цен: {{names}}",
     "Select groups": "Выберите группы",
     "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.": "Фильтр групп витрины моделей сначала показывает группы без категории, затем каждую категорию под своим заголовком. Группа может относиться не более чем к одной категории; категории без групп не сохраняются.",
-    "Uncategorized": "Без категории"
+    "Uncategorized": "Без категории",
+    "Reasoning effort override": "Переопределение уровня рассуждения",
+    "Do not override": "Не переопределять",
+    "Minimal": "Минимальный",
+    "Low": "Низкий",
+    "Extra high": "Очень высокий",
+    "Max": "Максимальный",
+    "Quick presets": "Быстрые пресеты",
+    "Overrides the reasoning effort of a request when this candidate is used.": "Переопределяет уровень рассуждения запроса при использовании этого кандидата.",
+    "When this candidate serves a request, its reasoning effort replaces the value sent by the client. Leave it at Do not override to keep the client value. If the request explicitly turns thinking off, that choice is respected and no override is applied.": "Когда запрос обслуживает этот кандидат, его уровень рассуждения заменяет значение, отправленное клиентом. Оставьте «Не переопределять», чтобы сохранить значение клиента. Если в запросе явно отключено размышление, этот выбор соблюдается и переопределение не применяется.",
+    "Per-user RPM limit": "Лимит RPM на пользователя",
+    "Model RPM limit": "Лимит RPM модели",
+    "requests / minute": "запросов / минуту",
+    "Limit how many requests this model accepts per minute": "Ограничьте количество запросов, принимаемых этой моделью за минуту",
+    "Maximum requests per minute for a single user of this model.": "Максимальное число запросов в минуту для одного пользователя этой модели.",
+    "Maximum requests per minute for this model across all users.": "Максимальное число запросов в минуту для этой модели суммарно по всем пользователям.",
+    "Range: 0 to 1000000. 0 means unlimited. Both limits are additional restrictions applied on top of the site-wide rate limits and the per-user-group rate limits, so the effective limit is the most restrictive one.": "Диапазон: от 0 до 1000000. 0 означает отсутствие ограничения. Оба лимита являются дополнительными ограничениями поверх общесайтовых лимитов и лимитов групп пользователей, поэтому действует наиболее строгое из них.",
+    "{{field}} must be a whole number between 0 and {{max}}": "{{field}} должно быть целым числом от 0 до {{max}}",
+    "Candidate reasoning effort": "Интенсивность рассуждений кандидата",
+    "{{count}} requests/min": "{{count}} запросов/мин"
   }
 }

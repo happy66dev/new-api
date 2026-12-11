@@ -7646,6 +7646,25 @@
     "Not in pricing table: {{names}}": "Absent de la table de tarification : {{names}}",
     "Select groups": "Sélectionner des groupes",
     "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.": "Le filtre de groupes de la place des modèles affiche d’abord les groupes sans catégorie, puis chaque catégorie sous son propre titre. Un groupe appartient à une seule catégorie au maximum ; les catégories sans groupe ne sont pas enregistrées.",
-    "Uncategorized": "Sans catégorie"
+    "Uncategorized": "Sans catégorie",
+    "Reasoning effort override": "Remplacement de l'effort de raisonnement",
+    "Do not override": "Ne pas remplacer",
+    "Minimal": "Minimal",
+    "Low": "Faible",
+    "Extra high": "Très élevé",
+    "Max": "Maximal",
+    "Quick presets": "Préréglages rapides",
+    "Overrides the reasoning effort of a request when this candidate is used.": "Remplace l'effort de raisonnement de la requête lorsque ce candidat est utilisé.",
+    "When this candidate serves a request, its reasoning effort replaces the value sent by the client. Leave it at Do not override to keep the client value. If the request explicitly turns thinking off, that choice is respected and no override is applied.": "Lorsque ce candidat traite une requête, son effort de raisonnement remplace la valeur envoyée par le client. Laissez « Ne pas remplacer » pour conserver la valeur du client. Si la requête désactive explicitement la réflexion, ce choix est respecté et aucun remplacement n'est appliqué.",
+    "Per-user RPM limit": "Limite RPM par utilisateur",
+    "Model RPM limit": "Limite RPM du modèle",
+    "requests / minute": "requêtes / minute",
+    "Limit how many requests this model accepts per minute": "Limiter le nombre de requêtes acceptées par minute pour ce modèle",
+    "Maximum requests per minute for a single user of this model.": "Nombre maximal de requêtes par minute pour un seul utilisateur de ce modèle.",
+    "Maximum requests per minute for this model across all users.": "Nombre maximal de requêtes par minute pour ce modèle, tous utilisateurs confondus.",
+    "Range: 0 to 1000000. 0 means unlimited. Both limits are additional restrictions applied on top of the site-wide rate limits and the per-user-group rate limits, so the effective limit is the most restrictive one.": "Plage : 0 à 1000000. 0 signifie illimité. Ces deux limites s'ajoutent aux limites de débit du site et à celles des groupes d'utilisateurs ; la limite effective est la plus restrictive.",
+    "{{field}} must be a whole number between 0 and {{max}}": "{{field}} doit être un nombre entier compris entre 0 et {{max}}",
+    "Candidate reasoning effort": "Effort de raisonnement du candidat",
+    "{{count}} requests/min": "{{count}} requêtes/min"
   }
 }

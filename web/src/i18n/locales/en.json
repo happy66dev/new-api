@@ -7646,6 +7646,25 @@
     "Not in pricing table: {{names}}": "Not in pricing table: {{names}}",
     "Select groups": "Select groups",
     "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.": "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.",
-    "Uncategorized": "Uncategorized"
+    "Uncategorized": "Uncategorized",
+    "Reasoning effort override": "Reasoning effort override",
+    "Do not override": "Do not override",
+    "Minimal": "Minimal",
+    "Low": "Low",
+    "Extra high": "Extra high",
+    "Max": "Max",
+    "Quick presets": "Quick presets",
+    "Overrides the reasoning effort of a request when this candidate is used.": "Overrides the reasoning effort of a request when this candidate is used.",
+    "When this candidate serves a request, its reasoning effort replaces the value sent by the client. Leave it at Do not override to keep the client value. If the request explicitly turns thinking off, that choice is respected and no override is applied.": "When this candidate serves a request, its reasoning effort replaces the value sent by the client. Leave it at Do not override to keep the client value. If the request explicitly turns thinking off, that choice is respected and no override is applied.",
+    "Per-user RPM limit": "Per-user RPM limit",
+    "Model RPM limit": "Model RPM limit",
+    "requests / minute": "requests / minute",
+    "Limit how many requests this model accepts per minute": "Limit how many requests this model accepts per minute",
+    "Maximum requests per minute for a single user of this model.": "Maximum requests per minute for a single user of this model.",
+    "Maximum requests per minute for this model across all users.": "Maximum requests per minute for this model across all users.",
+    "Range: 0 to 1000000. 0 means unlimited. Both limits are additional restrictions applied on top of the site-wide rate limits and the per-user-group rate limits, so the effective limit is the most restrictive one.": "Range: 0 to 1000000. 0 means unlimited. Both limits are additional restrictions applied on top of the site-wide rate limits and the per-user-group rate limits, so the effective limit is the most restrictive one.",
+    "{{field}} must be a whole number between 0 and {{max}}": "{{field}} must be a whole number between 0 and {{max}}",
+    "Candidate reasoning effort": "Candidate reasoning effort",
+    "{{count}} requests/min": "{{count}} requests/min"
   }
 }

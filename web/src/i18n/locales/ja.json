@@ -7646,6 +7646,25 @@
     "Not in pricing table: {{names}}": "価格表に存在しません: {{names}}",
     "Select groups": "グループを選択",
     "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.": "モデル広場のグループ絞り込みでは、未分類のグループを先に表示し、その後に各カテゴリを見出しごとに表示します。1 つのグループは最大 1 つのカテゴリに属します。グループのないカテゴリは保存されません。",
-    "Uncategorized": "未分類"
+    "Uncategorized": "未分類",
+    "Reasoning effort override": "推論の強度の上書き",
+    "Do not override": "上書きしない",
+    "Minimal": "最小",
+    "Low": "低",
+    "Extra high": "非常に高い",
+    "Max": "最大",
+    "Quick presets": "クイックプリセット",
+    "Overrides the reasoning effort of a request when this candidate is used.": "この候補が使用されたとき、リクエストの推論の強度を上書きします。",
+    "When this candidate serves a request, its reasoning effort replaces the value sent by the client. Leave it at Do not override to keep the client value. If the request explicitly turns thinking off, that choice is respected and no override is applied.": "この候補がリクエストを処理するとき、その推論の強度がクライアントから送信された値を置き換えます。「上書きしない」のままにするとクライアントの値が使われます。リクエストが明示的に思考を無効にしている場合はその指定が優先され、上書きは適用されません。",
+    "Per-user RPM limit": "ユーザー別 RPM 制限",
+    "Model RPM limit": "モデル RPM 制限",
+    "requests / minute": "リクエスト / 分",
+    "Limit how many requests this model accepts per minute": "このモデルが 1 分間に受け付けるリクエスト数を制限します",
+    "Maximum requests per minute for a single user of this model.": "1 人のユーザーがこのモデルに 1 分間で送信できる最大リクエスト数。",
+    "Maximum requests per minute for this model across all users.": "このモデルの全ユーザー合計で 1 分間に送信できる最大リクエスト数。",
+    "Range: 0 to 1000000. 0 means unlimited. Both limits are additional restrictions applied on top of the site-wide rate limits and the per-user-group rate limits, so the effective limit is the most restrictive one.": "範囲は 0 から 1000000 です。0 は無制限を意味します。どちらの制限もサイト全体のレート制限とユーザーグループのレート制限に追加される制限であり、実際に適用されるのは最も厳しいものです。",
+    "{{field}} must be a whole number between 0 and {{max}}": "{{field}} は 0 から {{max}} までの整数である必要があります",
+    "Candidate reasoning effort": "候補の推論強度",
+    "{{count}} requests/min": "1 分あたり {{count}} リクエスト"
   }
 }

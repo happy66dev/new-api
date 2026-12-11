@@ -7646,6 +7646,25 @@
     "Not in pricing table: {{names}}": "Không có trong bảng giá: {{names}}",
     "Select groups": "Chọn nhóm",
     "The model plaza group filter lists uncategorized groups first, then each category under its own heading. A group belongs to at most one category; categories without groups are not saved.": "Bộ lọc nhóm của chợ mô hình liệt kê các nhóm chưa phân loại trước, sau đó đến từng danh mục dưới tiêu đề riêng. Mỗi nhóm chỉ thuộc tối đa một danh mục; danh mục không có nhóm sẽ không được lưu.",
-    "Uncategorized": "Chưa phân loại"
+    "Uncategorized": "Chưa phân loại",
+    "Reasoning effort override": "Ghi đè mức suy luận",
+    "Do not override": "Không ghi đè",
+    "Minimal": "Tối thiểu",
+    "Low": "Thấp",
+    "Extra high": "Rất cao",
+    "Max": "Tối đa",
+    "Quick presets": "Cài đặt nhanh",
+    "Overrides the reasoning effort of a request when this candidate is used.": "Ghi đè mức suy luận của yêu cầu khi ứng viên này được sử dụng.",
+    "When this candidate serves a request, its reasoning effort replaces the value sent by the client. Leave it at Do not override to keep the client value. If the request explicitly turns thinking off, that choice is respected and no override is applied.": "Khi ứng viên này xử lý yêu cầu, mức suy luận của nó sẽ thay thế giá trị do ứng dụng gửi lên. Giữ ở mục Không ghi đè để dùng giá trị của ứng dụng. Nếu yêu cầu chủ động tắt suy luận, lựa chọn đó được tôn trọng và không áp dụng ghi đè.",
+    "Per-user RPM limit": "Giới hạn RPM mỗi người dùng",
+    "Model RPM limit": "Giới hạn RPM của mô hình",
+    "requests / minute": "yêu cầu / phút",
+    "Limit how many requests this model accepts per minute": "Giới hạn số yêu cầu mô hình này nhận mỗi phút",
+    "Maximum requests per minute for a single user of this model.": "Số yêu cầu tối đa mỗi phút cho một người dùng của mô hình này.",
+    "Maximum requests per minute for this model across all users.": "Số yêu cầu tối đa mỗi phút cho mô hình này khi tính tổng tất cả người dùng.",
+    "Range: 0 to 1000000. 0 means unlimited. Both limits are additional restrictions applied on top of the site-wide rate limits and the per-user-group rate limits, so the effective limit is the most restrictive one.": "Phạm vi: 0 đến 1000000. Giá trị 0 nghĩa là không giới hạn. Cả hai giới hạn đều là giới hạn bổ sung ngoài giới hạn tần suất toàn trang và giới hạn theo nhóm người dùng, nên giới hạn có hiệu lực là giới hạn chặt nhất.",
+    "{{field}} must be a whole number between 0 and {{max}}": "{{field}} phải là số nguyên từ 0 đến {{max}}",
+    "Candidate reasoning effort": "Mức độ suy luận của ứng viên",
+    "{{count}} requests/min": "{{count}} yêu cầu/phút"
   }
 }
