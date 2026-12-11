@@ -227,3 +227,21 @@ func TestGlobalVirtualModelRateLimitUsesRedisNamespace(t *testing.T) {
 	require.NoError(t, userCountAfterLimitError)
 	assert.Equal(t, "1", userCountAfterLimit)
 }
+
+// TestGlobalVirtualModelRPMLimitReturns500WhenRedisCheckFails 验证 Redis 检查失败时只写一次 500，不叠加 429 响应喵。
+func TestGlobalVirtualModelRPMLimitReturns500WhenRedisCheckFails(t *testing.T) {
+	prepareVirtualModelRateLimitTest(t)
+	// 喵~防御：把 Redis 开关打开但客户端置空，模拟 Redis 已启用却不可用的故障场景喵。
+	common.RedisEnabled = true
+	common.RDB = nil
+	newRateLimitedGlobalVirtualModel(t, "global-rpm-redis-fail", "default", "gpt-rpm-redis-fail", 1, 1)
+
+	ctx, recorder := newGlobalVirtualModelRequestContext("virtual/global-rpm-redis-fail", 7, map[string]string{"default": "默认分组"})
+	require.False(t, handleVirtualModelRequest(ctx, &ModelRequest{Model: "virtual/global-rpm-redis-fail"}))
+	// 状态码必须是 500：直接调用处理函数时响应头还没刷新到记录器，因此读取 Gin 写出器持有的状态码喵。
+	assert.Equal(t, http.StatusInternalServerError, ctx.Writer.Status())
+	// 响应体不能再出现限流 429 的内容，证明没有叠加写第二份响应喵。
+	assert.NotContains(t, recorder.Body.String(), "virtual_model_rate_limited")
+	// 限流检查失败同样发生在候选激活之前，不产生候选尝试记录喵。
+	assert.Zero(t, candidateAttemptCountForTest(ctx))
+}

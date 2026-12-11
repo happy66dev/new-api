@@ -51,13 +51,17 @@ func enforceGlobalVirtualModelRateLimit(c *gin.Context, virtualModel *model.Virt
 	}
 	// 先做模型级检查：该额度由全部调用者共享，超限时不能让请求继续消耗用户级额度喵。
 	if virtualModel.ModelRPMLimit > 0 {
-		allowed, retryAfterSeconds := takeGlobalVirtualModelRateLimitSlot(
+		allowed, retryAfterSeconds, checkFailed := takeGlobalVirtualModelRateLimitSlot(
 			c,
 			virtualModelModelRateLimitRedisKeyPrefix+":"+strconv.Itoa(virtualModel.ID),
 			virtualModelModelRateLimitMemoryMark+":"+strconv.Itoa(virtualModel.ID),
 			virtualModel.ModelRPMLimit,
 		)
-		// 喵~防御：Redis 故障或超限时已由下层写出响应并中止，这里只负责停止候选激活喵。
+		// 喵~防御：Redis 故障时下层已写出 500 并中止，这里直接停止候选激活，绝不能再叠加写一次 429 喵。
+		if checkFailed {
+			return false
+		}
+		// 喵~防御：超限时写出 429 并停止候选激活，不产生候选尝试记录喵。
 		if !allowed {
 			writeGlobalVirtualModelRateLimited(c, virtualModel.ModelRPMLimit, retryAfterSeconds)
 			return false
@@ -68,12 +72,16 @@ func enforceGlobalVirtualModelRateLimit(c *gin.Context, virtualModel *model.Virt
 		callerUserID := c.GetInt("id")
 		// 喵~防御：鉴权后理论上不会为 0，真为 0 时跳过用户级检查，避免所有匿名调用挤进同一个桶喵。
 		if callerUserID > 0 {
-			allowed, retryAfterSeconds := takeGlobalVirtualModelRateLimitSlot(
+			allowed, retryAfterSeconds, checkFailed := takeGlobalVirtualModelRateLimitSlot(
 				c,
 				virtualModelUserRateLimitRedisKeyPrefix+":"+strconv.Itoa(virtualModel.ID)+":"+strconv.Itoa(callerUserID),
 				virtualModelUserRateLimitMemoryMark+":"+strconv.Itoa(virtualModel.ID)+":"+strconv.Itoa(callerUserID),
 				virtualModel.UserRPMLimit,
 			)
+			// 喵~防御：Redis 故障时下层已写出 500 并中止，这里直接停止候选激活，不得再叠加写 429 喵。
+			if checkFailed {
+				return false
+			}
 			// 喵~防御：用户级超限同样立即停止候选激活，不再执行任何上游尝试喵。
 			if !allowed {
 				writeGlobalVirtualModelRateLimited(c, virtualModel.UserRPMLimit, retryAfterSeconds)
@@ -85,9 +93,10 @@ func enforceGlobalVirtualModelRateLimit(c *gin.Context, virtualModel *model.Virt
 }
 
 // takeGlobalVirtualModelRateLimitSlot 在固定窗口里占用一个限流额度喵。
-// 输入：Gin 上下文、Redis 键、内存限流器键与本次上限；输出：是否放行，以及超限时需要提示的重试秒数喵。
-// 边界条件：Redis 调用报错时与既有全站限流一致——记录错误并写 500 中止，绝不降级放行喵。
-func takeGlobalVirtualModelRateLimitSlot(c *gin.Context, redisKey string, memoryKey string, limit int) (bool, int64) {
+// 输入：Gin 上下文、Redis 键、内存限流器键与本次上限；输出：是否放行、超限时需要提示的重试秒数，以及检查本身是否失败喵。
+// 边界条件：Redis 调用报错时与既有全站限流一致——记录错误并写 500 中止，绝不降级放行；
+// 此时第三个返回值为 true，调用方不得再写任何响应喵。
+func takeGlobalVirtualModelRateLimitSlot(c *gin.Context, redisKey string, memoryKey string, limit int) (bool, int64, bool) {
 	// Redis 可用时走原子 Lua 固定窗口，保证多实例部署下计数一致喵。
 	if common.RedisEnabled {
 		allowed, _, ttlSeconds, takeError := redisFixedWindowTake(c.Request.Context(), redisKey, limit, globalVirtualModelRateLimitWindowSeconds)
@@ -96,17 +105,18 @@ func takeGlobalVirtualModelRateLimitSlot(c *gin.Context, redisKey string, memory
 			logger.LogError(c.Request.Context(), fmt.Sprintf("virtual model rate limit check failed (key=%s): %v", redisKey, takeError))
 			c.Status(http.StatusInternalServerError)
 			c.Abort()
-			return false, 0
+			// 第三个返回值标记检查失败：响应已写出，调用方只需停止候选激活喵。
+			return false, 0, true
 		}
-		return allowed, ttlSeconds
+		return allowed, ttlSeconds, false
 	}
 	// 未启用 Redis 时回退到进程内限流器；该初始化可重复调用，与既有内存限流写法保持一致喵。
 	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
 	// 内存限流器无法回报窗口剩余时间，超限时用完整窗口长度作为保守的重试提示喵。
 	if !inMemoryRateLimiter.Request(memoryKey, limit, globalVirtualModelRateLimitWindowSeconds) {
-		return false, globalVirtualModelRateLimitWindowSeconds
+		return false, globalVirtualModelRateLimitWindowSeconds, false
 	}
-	return true, 0
+	return true, 0, false
 }
 
 // writeGlobalVirtualModelRateLimited 写出 429 与中性的多语言提示，并中止请求喵。
