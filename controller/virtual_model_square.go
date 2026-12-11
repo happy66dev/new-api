@@ -141,6 +141,10 @@ type globalVirtualModelSquareDetail struct {
 	Importable bool `json:"importable"`
 	// StatsLevel 是统计级别喵。
 	StatsLevel string `json:"stats_level"`
+	// UserRPMLimit 是该虚拟模型的用户级每分钟请求数上限，零表示不限喵。
+	UserRPMLimit int `json:"user_rpm_limit"`
+	// ModelRPMLimit 是该虚拟模型的模型级（全局共享）每分钟请求数上限，零表示不限喵。
+	ModelRPMLimit int `json:"model_rpm_limit"`
 	// SquareGroups 是注册地分组喵。
 	SquareGroups []string `json:"square_groups"`
 	// Candidates 是候选详情列表，按链上顺序排列喵。
@@ -394,8 +398,11 @@ func GetGlobalVirtualModelSquareDetail(c *gin.Context) {
 		PricingMode:    string(virtualModel.PricingMode),
 		Importable:     virtualModel.Importable,
 		StatsLevel:     string(virtualModel.StatsLevel),
-		SquareGroups:   []string{},
-		Candidates:     []globalVirtualModelSquareCandidate{},
+		// 每分钟请求数上限如实下发，前端据此提示调用者限流额度喵。
+		UserRPMLimit:  virtualModel.UserRPMLimit,
+		ModelRPMLimit: virtualModel.ModelRPMLimit,
+		SquareGroups:  []string{},
+		Candidates:    []globalVirtualModelSquareCandidate{},
 	}
 	if squareGroups, squareGroupsError := model.ParseVirtualModelSquareGroups(virtualModel.SquareGroups); squareGroupsError == nil {
 		detail.SquareGroups = squareGroups

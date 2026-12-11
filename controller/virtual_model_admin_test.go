@@ -374,6 +374,90 @@ func TestUpdateGlobalVirtualModelRejectsStaleVersion(t *testing.T) {
 	require.Equal(t, int64(4), updatedModel.Version)
 }
 
+// TestUpdateGlobalVirtualModelPersistsRPMLimits 验证管理员接口保存后能读回用户级与模型级 RPM 上限喵。
+// 输入：新建一个全局虚拟模型并分别提交两个上限；输出：数据库与响应里都能读到这两个值喵。
+// 边界条件：请求体省略这两个字段时必须保持既有值，不能被静默清零喵。
+func TestUpdateGlobalVirtualModelPersistsRPMLimits(t *testing.T) {
+	setupGlobalVirtualModelAdminTestDB(t)
+
+	// 新建时直接提交两个上限，验证创建接口同样写入这两列喵。
+	userRPMLimit := 30
+	modelRPMLimit := 120
+	createCtx, createRecorder := newGlobalVirtualModelAdminContext(t, http.MethodPost, "/api/virtual-models/admin", globalVirtualModelInput{
+		NormalizedName:      "rpm-plan",
+		DisplayName:         "RPM Plan",
+		Enabled:             true,
+		TotalTimeoutSeconds: 120,
+		MaxLoopRounds:       1,
+		SquareVisible:       true,
+		SquareGroups:        []string{"default"},
+		UserRPMLimit:        &userRPMLimit,
+		ModelRPMLimit:       &modelRPMLimit,
+	}, nil, 1)
+	CreateGlobalVirtualModel(createCtx)
+	require.Equal(t, http.StatusOK, createRecorder.Code)
+
+	globalModels, listError := model.GetGlobalVirtualModels()
+	require.NoError(t, listError)
+	require.Len(t, globalModels, 1)
+	createdModel := globalModels[0]
+	require.Equal(t, 30, createdModel.UserRPMLimit)
+	require.Equal(t, 120, createdModel.ModelRPMLimit)
+
+	// 更新时只提交新的用户级上限，模型级上限必须保持原值喵。
+	updatedUserRPMLimit := 60
+	updateCtx, updateRecorder := newGlobalVirtualModelAdminContext(t, http.MethodPut, fmt.Sprintf("/api/virtual-models/admin/%d", createdModel.ID), globalVirtualModelInput{
+		NormalizedName:      "rpm-plan",
+		DisplayName:         "RPM Plan",
+		Enabled:             true,
+		TotalTimeoutSeconds: 120,
+		MaxLoopRounds:       1,
+		SquareVisible:       true,
+		SquareGroups:        []string{"default"},
+		UserRPMLimit:        &updatedUserRPMLimit,
+		Version:             createdModel.Version,
+	}, gin.Params{{Key: "id", Value: fmt.Sprintf("%d", createdModel.ID)}}, 1)
+	UpdateGlobalVirtualModel(updateCtx)
+	require.Equal(t, http.StatusOK, updateRecorder.Code)
+
+	// 喵~防御：UpdateGlobalVirtualModel 的 Select 列清单必须包含这两列，否则保存静默失效喵。
+	storedModel, queryError := model.GetGlobalVirtualModelByID(createdModel.ID)
+	require.NoError(t, queryError)
+	require.Equal(t, 60, storedModel.UserRPMLimit)
+	require.Equal(t, 120, storedModel.ModelRPMLimit)
+
+	// 管理接口响应同样必须回显这两个字段，供控制台表单回填喵。
+	var updateResponse struct {
+		Success bool                   `json:"success"`
+		Data    map[string]interface{} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(updateRecorder.Body.Bytes(), &updateResponse))
+	require.True(t, updateResponse.Success)
+	require.Equal(t, float64(60), updateResponse.Data["user_rpm_limit"])
+	require.Equal(t, float64(120), updateResponse.Data["model_rpm_limit"])
+}
+
+// TestApplyGlobalVirtualModelInputNormalizesRPMLimits 验证两个 RPM 上限的归一化边界喵。
+// 输入：负数与超过硬上限的提交值；输出：负数归一化为 0（不限），超上限截断到硬上限喵。
+func TestApplyGlobalVirtualModelInputNormalizesRPMLimits(t *testing.T) {
+	negativeLimit := -5
+	overLimit := model.MaxVirtualModelRPMLimit + 1
+	existingModel := &model.VirtualModel{}
+	applyError := applyGlobalVirtualModelInput(globalVirtualModelInput{
+		NormalizedName:      "rpm-normalize",
+		DisplayName:         "RPM Normalize",
+		Enabled:             true,
+		TotalTimeoutSeconds: 120,
+		MaxLoopRounds:       1,
+		UserRPMLimit:        &negativeLimit,
+		ModelRPMLimit:       &overLimit,
+	}, existingModel)
+	require.NoError(t, applyError)
+	// 负数按不限处理，超上限按硬上限截断，保证落库值始终落在合法区间喵。
+	require.Equal(t, 0, existingModel.UserRPMLimit)
+	require.Equal(t, model.MaxVirtualModelRPMLimit, existingModel.ModelRPMLimit)
+}
+
 // TestDeleteGlobalVirtualModelRemovesAssociations 验证删除全局模型会连同候选与规则一起清理喵。
 func TestDeleteGlobalVirtualModelRemovesAssociations(t *testing.T) {
 	setupGlobalVirtualModelAdminTestDB(t)

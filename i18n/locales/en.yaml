@@ -205,6 +205,9 @@ twofa.code_invalid: "Verification code or backup code is incorrect"
 rate_limit.reached: "You have reached the request limit: maximum {{.Max}} requests in {{.Minutes}} minutes"
 rate_limit.total_reached: "You have reached the total request limit: maximum {{.Max}} requests in {{.Minutes}} minutes, including failed attempts"
 
+# Virtual model rate limit messages
+virtual_model.rate_limit_reached: "This virtual model is limited to {{.Max}} requests per minute"
+
 # Setting messages
 setting.invalid_type: "Invalid warning type"
 setting.webhook_empty: "Webhook URL cannot be empty"

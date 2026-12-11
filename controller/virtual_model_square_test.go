@@ -236,6 +236,30 @@ func TestGlobalVirtualModelSquareDetailShowsUnmaskedReasoningEffort(t *testing.T
 	require.False(t, detailResponse.Data.Candidates[0].ReasoningEffortMasked)
 }
 
+// TestGlobalVirtualModelSquareDetailReturnsRPMLimits 验证模型广场详情下发用户级与模型级 RPM 上限喵。
+// 输入：一个配置了两个上限的全局虚拟模型；输出：详情响应里两个字段与数据库一致喵。
+func TestGlobalVirtualModelSquareDetailReturnsRPMLimits(t *testing.T) {
+	setupGlobalVirtualModelSquareTestDB(t)
+	virtualModel := &model.VirtualModel{OwnerUserID: model.GlobalVirtualModelOwnerID, NormalizedName: "rpm-square-plan", DisplayName: "RPM Square Plan", Enabled: true, SquareVisible: true, SquareGroups: `["default"]`, Importable: true, PricingMode: model.VirtualModelPricingCandidate, Version: 1, TotalTimeoutSeconds: 120, MaxLoopRounds: 1, UserRPMLimit: 45, ModelRPMLimit: 900}
+	require.NoError(t, model.DB.Create(virtualModel).Error)
+	candidate := &model.VirtualModelCandidate{VirtualModelID: virtualModel.ID, StableOrder: 0, SourceType: model.VirtualModelSourceInternal, Enabled: true, TimeoutSeconds: 60, Version: 1, Importable: true}
+	require.NoError(t, model.DB.Create(candidate).Error)
+	require.NoError(t, model.DB.Create(&model.VirtualModelInternalCandidate{CandidateID: candidate.ID, GroupName: "default", RealModelName: "gpt-rpm-square"}).Error)
+
+	ctx, recorder := newSquareViewerContext(7, map[string]string{"default": "默认分组"}, "default", gin.Params{{Key: "id", Value: fmt.Sprintf("%d", virtualModel.ID)}})
+	GetGlobalVirtualModelSquareDetail(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var detailResponse struct {
+		Success bool                           `json:"success"`
+		Data    globalVirtualModelSquareDetail `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &detailResponse))
+	require.True(t, detailResponse.Success)
+	// 两个上限必须如实下发，前端据此提示调用者的限流额度喵。
+	require.Equal(t, 45, detailResponse.Data.UserRPMLimit)
+	require.Equal(t, 900, detailResponse.Data.ModelRPMLimit)
+}
+
 // TestGlobalVirtualModelSquareDetailMarksUnhittableCandidates 验证详情会标出无法命中的候选及原因喵。
 func TestGlobalVirtualModelSquareDetailMarksUnhittableCandidates(t *testing.T) {
 	setupGlobalVirtualModelSquareTestDB(t)

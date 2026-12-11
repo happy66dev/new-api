@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -110,6 +111,47 @@ func TestValidateVirtualModelConfiguration(t *testing.T) {
 	invalidTimeout.TotalTimeoutSeconds = 3601
 	if err := ValidateVirtualModelConfiguration(&invalidTimeout); err == nil {
 		t.Fatal("model with excessive timeout should be rejected")
+	}
+}
+
+// TestValidateVirtualModelRPMLimit 验证用户级与模型级每分钟请求数上限的边界校验喵。
+// 覆盖 0（不限）、硬上限、超上限与负数四种取值，确保两种上限使用同一套边界口径喵。
+func TestValidateVirtualModelRPMLimit(t *testing.T) {
+	// 基准模型：属主为系统级全局虚拟模型，其余参数取最小合法值喵。
+	baseModel := VirtualModel{OwnerUserID: GlobalVirtualModelOwnerID, NormalizedName: "rpm-model", DisplayName: "RPM Model", TotalTimeoutSeconds: 120, MaxLoopRounds: 1}
+	testCases := []struct {
+		name           string // 用例名，说明该取值代表什么业务场景喵
+		userRPMLimit   int    // 用户级上限，单位：次/分钟喵
+		modelRPMLimit  int    // 模型级上限，单位：次/分钟喵
+		expectedReject bool   // 是否期望校验失败喵
+	}{
+		// 两个上限都为 0 表示不限，必须通过校验喵。
+		{name: "both zero means unlimited", userRPMLimit: 0, modelRPMLimit: 0, expectedReject: false},
+		// 恰好等于硬上限时属于合法配置，必须通过校验喵。
+		{name: "exactly at upper bound", userRPMLimit: MaxVirtualModelRPMLimit, modelRPMLimit: MaxVirtualModelRPMLimit, expectedReject: false},
+		// 用户级超过硬上限必须被拒绝，避免异常配置失去防护意义喵。
+		{name: "user limit above upper bound", userRPMLimit: MaxVirtualModelRPMLimit + 1, modelRPMLimit: 0, expectedReject: true},
+		// 模型级超过硬上限同样必须被拒绝喵。
+		{name: "model limit above upper bound", userRPMLimit: 0, modelRPMLimit: MaxVirtualModelRPMLimit + 1, expectedReject: true},
+		// 负数上限必须被拒绝，否则限流窗口键会收到非法阈值喵。
+		{name: "negative user limit", userRPMLimit: -1, modelRPMLimit: 0, expectedReject: true},
+		// 模型级负数同样必须被拒绝喵。
+		{name: "negative model limit", userRPMLimit: 0, modelRPMLimit: -1, expectedReject: true},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			// 每个子用例复制一份基准模型，避免用例之间互相污染喵。
+			candidateModel := baseModel
+			candidateModel.UserRPMLimit = testCase.userRPMLimit
+			candidateModel.ModelRPMLimit = testCase.modelRPMLimit
+			validationError := ValidateVirtualModelConfiguration(&candidateModel)
+			// 期望拒绝时错误必须非空，期望通过时错误必须为空喵。
+			if testCase.expectedReject {
+				assert.Error(t, validationError)
+				return
+			}
+			assert.NoError(t, validationError)
+		})
 	}
 }
 

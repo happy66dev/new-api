@@ -636,6 +636,11 @@ func handleVirtualModelRequest(c *gin.Context, modelRequest *ModelRequest) bool 
 			abortWithOpenAiMessage(c, http.StatusNotFound, "virtual model not found", types.ErrorCode("virtual_model_not_found"))
 			return false
 		}
+		// 叠加限流：全站限流与用户/分组级模型请求限流之后、首个候选激活之前检查全局虚拟模型的模型级与用户级 RPM 喵。
+		// 返回 false 表示已写出 429 并中止，此时既不产生候选尝试记录，也不写虚拟模型整体失败日志喵。
+		if !enforceGlobalVirtualModelRateLimit(c, globalVirtualModel) {
+			return false
+		}
 	} else if !model.UserVirtualModelFunctionEnabled() {
 		// 用户虚拟模型开关关闭时，个人虚拟模型一律按资源不存在处理，避免泄露是否存在喵。
 		abortWithOpenAiMessage(c, http.StatusNotFound, "virtual model not found", types.ErrorCode("virtual_model_not_found"))
@@ -844,6 +849,22 @@ func WaitVirtualModelNativeRetryBackoff(c *gin.Context) bool {
 	}
 }
 
+// virtualModelCandidateDisplayGroup 返回候选尝试记录应携带的显示分组名喵。
+// 输入：Gin 上下文、当前执行状态与候选来源类型；输出：个人虚拟模型内部候选的分组名，其余情况返回空串喵。
+// 边界条件：全局虚拟模型（属主为系统级 0）与自定义候选一律返回空串，避免跨权限泄露分组名喵。
+func virtualModelCandidateDisplayGroup(c *gin.Context, executionState *virtualModelExecutionState, sourceType model.VirtualModelSourceType) string {
+	// 喵~防御：状态缺失或候选不是内部候选时没有可展示的分组，直接返回空串喵。
+	if executionState == nil || sourceType != model.VirtualModelSourceInternal {
+		return ""
+	}
+	// 喵~防御：全局虚拟模型不写分组名，保证全局模型日志保持原有形态喵。
+	if executionState.ownerUserID == model.GlobalVirtualModelOwnerID {
+		return ""
+	}
+	// 读取候选激活时写入的分组名；缺失时返回空串，前端回退显示原来源喵。
+	return common.GetContextKeyString(c, constant.ContextKeyVirtualCandidateGroup)
+}
+
 // AdvanceVirtualModelAfterNativeFailure 在一个内部候选完成全部原生 Channel 重试后按失败规则编排喵。
 func AdvanceVirtualModelAfterNativeFailure(c *gin.Context, nativeError *types.NewAPIError) VirtualModelNativeFailureDecision {
 	decision := VirtualModelNativeFailureDecision{}
@@ -897,6 +918,8 @@ func AdvanceVirtualModelAfterNativeFailure(c *gin.Context, nativeError *types.Ne
 		ErrorBody:  internalErrorBody,
 		ElapsedMs:  time.Since(executionState.currentCandidateStartedAt).Milliseconds(),
 		RetryCount: executionState.ruleRetryCounts[currentCandidate.CandidateID],
+		// 内部候选的显示分组：仅个人虚拟模型写入，全局模型与自定义候选保持空串避免泄露分组名喵。
+		GroupName: virtualModelCandidateDisplayGroup(c, executionState, currentCandidate.SourceType),
 		// 本次尝试按原生口径登记的额度与 token：非零即表示该候选被跳过但仍会计费喵。
 		Quota:            attemptBilling.Quota,
 		PromptTokens:     attemptBilling.PromptTokens,
@@ -1198,6 +1221,13 @@ func activateNextVirtualModelCandidate(c *gin.Context, executionState *virtualMo
 		common.SetContextKey(c, constant.ContextKeyVirtualCandidateSeq, candidateSeq)
 		// 候选级推理强度：每次激活都整体覆盖写入，候选没配置时写空串，避免上一个候选的设置泄漏到下一个候选喵。
 		common.SetContextKey(c, constant.ContextKeyVirtualModelReasoningEffort, candidateSnapshot.ReasoningEffort)
+		// 候选显示分组：只有个人虚拟模型的内部候选才写分组名，供日志详情把 internal 换成显示分组喵。
+		// 全局虚拟模型与自定义候选一律写空串，既避免跨权限泄露分组名，也覆盖掉上一个候选的分组避免残留喵。
+		candidateDisplayGroup := ""
+		if candidateSnapshot.SourceType == model.VirtualModelSourceInternal && executionState.ownerUserID != model.GlobalVirtualModelOwnerID {
+			candidateDisplayGroup = candidateSnapshot.GroupName
+		}
+		common.SetContextKey(c, constant.ContextKeyVirtualCandidateGroup, candidateDisplayGroup)
 		// 活跃请求注册：首个候选激活时进入注册表，候选切换时更新当前调用链喵。
 		executionState.inflightRequestID = TrackVirtualModelCandidateInflight(int64(executionState.virtualModelID), executionState.virtualModelName, executionState.inflightRequestID, candidateSeq, candidateSnapshot.RealModelName)
 		if candidateSnapshot.SourceType == model.VirtualModelSourceInternal {

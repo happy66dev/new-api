@@ -60,6 +60,9 @@ type VirtualModelCandidateAttemptRecord struct {
 	CachedTokens int `json:"cached_tokens,omitempty"`
 	// CacheCreationTokens 本次尝试的缓存写入 token 数，单位：个；零表示无写入或未统计到喵。
 	CacheCreationTokens int `json:"cache_creation_tokens,omitempty"`
+	// GroupName 是本次尝试的内部候选目标分组，仅个人虚拟模型写入，供前端把 internal 换成显示分组名喵。
+	// 全局虚拟模型与自定义候选一律留空，避免跨权限泄露分组名或写入无意义字段喵。
+	GroupName string `json:"group_name,omitempty"`
 }
 
 // VirtualModelFailureAction 描述候选失败后的编排动作喵。
@@ -186,6 +189,14 @@ const VirtualModelMaxSquareGroupCount = 64
 // 上界用于挡住天文数字价格，避免计费换算溢出喵。
 const VirtualModelMaxPriceValue = 1_000_000
 
+// maxVirtualModelRPMLimit 是全局虚拟模型每分钟请求数上限的最大允许值，单位：次/分钟喵。
+// 该值同时约束用户级与模型级两个 RPM 上限；上界用于挡住异常配置，
+// 避免把限流窗口键写成无意义的超大阈值而失去防护意义喵。
+const maxVirtualModelRPMLimit = 1_000_000
+
+// MaxVirtualModelRPMLimit 对外暴露 RPM 上限的硬边界，供控制面归一化与校验共用同一口径喵。
+const MaxVirtualModelRPMLimit = maxVirtualModelRPMLimit
+
 // VirtualModel 保存用户私有虚拟模型的主配置喵。
 type VirtualModel struct {
 	ID             int    `json:"id" gorm:"primaryKey"`
@@ -233,11 +244,16 @@ type VirtualModel struct {
 	// 喵~防御：不带 default 标签，默认值由控制面归一化给出，避免数据库默认值在三种库上表现不一致喵。
 	Importable bool `json:"importable"`
 	// StatsLevel 决定统计口径：virtual 按虚拟模型本身聚合，candidate 按实际命中候选聚合，仅全局虚拟模型使用喵。
-	StatsLevel  VirtualModelStatsLevel `json:"stats_level" gorm:"type:varchar(16)"`
-	Version     int64                  `json:"version" gorm:"default:1"`
-	CreatedTime int64                  `json:"created_time" gorm:"bigint"`
-	UpdatedTime int64                  `json:"updated_time" gorm:"bigint"`
-	DeletedAt   gorm.DeletedAt         `json:"-" gorm:"index"`
+	StatsLevel VirtualModelStatsLevel `json:"stats_level" gorm:"type:varchar(16)"`
+	// UserRPMLimit 是全局虚拟模型的用户级每分钟请求数上限，按「虚拟模型 + 调用者」计数，零表示不限喵。
+	// 只在全站限流与用户/分组级模型请求限流之后、首个候选激活之前做叠加检查，个人虚拟模型忽略该字段喵。
+	UserRPMLimit int `json:"user_rpm_limit" gorm:"default:0"`
+	// ModelRPMLimit 是全局虚拟模型的模型级每分钟请求数上限，按虚拟模型全局共享计数，零表示不限喵。
+	ModelRPMLimit int            `json:"model_rpm_limit" gorm:"default:0"`
+	Version       int64          `json:"version" gorm:"default:1"`
+	CreatedTime   int64          `json:"created_time" gorm:"bigint"`
+	UpdatedTime   int64          `json:"updated_time" gorm:"bigint"`
+	DeletedAt     gorm.DeletedAt `json:"-" gorm:"index"`
 }
 
 // VirtualModelCandidate 保存候选顺序和通用运行参数喵。
@@ -748,6 +764,14 @@ func ValidateVirtualModelConfiguration(virtualModel *VirtualModel) error {
 		virtualModel.StatsLevel != VirtualModelStatsVirtual &&
 		virtualModel.StatsLevel != VirtualModelStatsCandidate {
 		return errors.New("虚拟模型统计级别无效")
+	}
+	// 喵~防御：用户级每分钟请求数上限必须在 0 到硬上限之间，负数会让限流窗口键变成非法阈值喵。
+	if virtualModel.UserRPMLimit < 0 || virtualModel.UserRPMLimit > maxVirtualModelRPMLimit {
+		return fmt.Errorf("虚拟模型用户级每分钟请求数上限必须介于 0 和 %d 之间", maxVirtualModelRPMLimit)
+	}
+	// 喵~防御：模型级每分钟请求数上限同样必须在 0 到硬上限之间，避免异常配置绕过或压垮限流喵。
+	if virtualModel.ModelRPMLimit < 0 || virtualModel.ModelRPMLimit > maxVirtualModelRPMLimit {
+		return fmt.Errorf("虚拟模型模型级每分钟请求数上限必须介于 0 和 %d 之间", maxVirtualModelRPMLimit)
 	}
 	// 喵~防御：独立定价的每项价格必须是非负有限数且不超过上界，避免计费换算出现负价、NaN 或溢出喵。
 	for _, configuredPrice := range []float64{virtualModel.InputPrice, virtualModel.OutputPrice, virtualModel.CacheReadPrice, virtualModel.CacheWritePrice, virtualModel.PerCallPrice} {

@@ -59,6 +59,12 @@ type globalVirtualModelInput struct {
 	Importable *bool `json:"importable"`
 	// StatsLevel 是统计级别：virtual 按虚拟模型本身，candidate 按命中候选喵。
 	StatsLevel string `json:"stats_level"`
+	// UserRPMLimit 是用户级每分钟请求数上限，按「虚拟模型 + 调用者」计数，单位：次/分钟喵。
+	// 喵~防御：用指针区分「未提交」与「显式提交 0」，未提交时保持数据库既有值，避免旧客户端把限流清零喵。
+	UserRPMLimit *int `json:"user_rpm_limit"`
+	// ModelRPMLimit 是模型级每分钟请求数上限，按虚拟模型全局共享计数，单位：次/分钟喵。
+	// 喵~防御：同样用指针，未提交时不改动既有配置喵。
+	ModelRPMLimit *int `json:"model_rpm_limit"`
 	// Version 是乐观锁版本，更新时必须提交读取到的版本喵。
 	Version int64 `json:"version"`
 }
@@ -69,6 +75,18 @@ type globalVirtualModelCloneInput struct {
 	NormalizedName string `json:"normalized_name"`
 	// DisplayName 是克隆体的展示名称，留空时沿用源模型喵。
 	DisplayName string `json:"display_name"`
+}
+
+// normalizeGlobalVirtualModelRPMLimit 把管理员提交的每分钟请求数上限归一化到合法区间喵。
+// 输入：原始上限值，单位：次/分钟；输出：落在 0~硬上限之间的安全值喵。
+// 边界条件：负数按 0（不限）处理，超过硬上限按硬上限截断，避免异常输入让限流窗口键失去意义喵。
+func normalizeGlobalVirtualModelRPMLimit(rawLimit int) int {
+	// 喵~防御：负数一律归一化为 0，表示不限，而不是让限流器收到非法阈值喵。
+	if rawLimit < 0 {
+		return 0
+	}
+	// 喵~防御：超过硬上限时截断到上限，与 model 层校验口径保持一致喵。
+	return min(rawLimit, model.MaxVirtualModelRPMLimit)
 }
 
 // validateGlobalVirtualModelSquareGroups 校验注册地分组必须都是站点现存的真实分组喵。
@@ -149,6 +167,14 @@ func applyGlobalVirtualModelInput(input globalVirtualModelInput, existing *model
 		statsLevel = model.VirtualModelStatsVirtual
 	}
 	existing.StatsLevel = statsLevel
+	// 用户级 RPM 上限：省略时保持既有值；显式提交时按 0~上限归一化，负数与超上限一律按 0 与上限截断喵。
+	if input.UserRPMLimit != nil {
+		existing.UserRPMLimit = normalizeGlobalVirtualModelRPMLimit(*input.UserRPMLimit)
+	}
+	// 模型级 RPM 上限：与用户级同样处理，保证未提交字段不会把已有配置清零喵。
+	if input.ModelRPMLimit != nil {
+		existing.ModelRPMLimit = normalizeGlobalVirtualModelRPMLimit(*input.ModelRPMLimit)
+	}
 	// 喵~防御：总超时与循环轮数为零时回落到安全默认值，避免请求零超时立即失败喵。
 	if existing.TotalTimeoutSeconds == 0 {
 		existing.TotalTimeoutSeconds = 120
@@ -297,7 +323,7 @@ func UpdateGlobalVirtualModel(c *gin.Context) {
 	}
 	// 更新列覆盖全部全局配置；候选、规则与冻结不在本接口修改喵。
 	updateResult := model.DB.Model(virtualModel).Where("id = ? AND owner_user_id = ? AND version = ?", modelID, model.GlobalVirtualModelOwnerID, existingVersion).
-		Select("normalized_name", "display_name", "enabled", "loop_enabled", "total_timeout_seconds", "max_loop_rounds", "fake_stream_enabled", "stream_cut_action", "stream_cut_retries", "description", "icon", "alias", "square_visible", "square_groups", "pricing_mode", "input_price", "output_price", "cache_read_price", "cache_write_price", "per_call_price", "importable", "stats_level", "version", "updated_time").
+		Select("normalized_name", "display_name", "enabled", "loop_enabled", "total_timeout_seconds", "max_loop_rounds", "fake_stream_enabled", "stream_cut_action", "stream_cut_retries", "description", "icon", "alias", "square_visible", "square_groups", "pricing_mode", "input_price", "output_price", "cache_read_price", "cache_write_price", "per_call_price", "importable", "stats_level", "user_rpm_limit", "model_rpm_limit", "version", "updated_time").
 		Updates(virtualModel)
 	if updateResult.Error != nil {
 		// 喵~防御：并发改名撞上唯一索引时同样换成可读的重名提示喵。
@@ -491,6 +517,10 @@ func CloneGlobalVirtualModel(c *gin.Context) {
 		clonedModel.DisplayName = displayName
 		// 克隆体默认不上架，管理员逐个确认后再开启显示开关喵。
 		clonedModel.SquareVisible = false
+		// 克隆体复制源模型的用户级与模型级 RPM 上限，保证批量创建的模型限流策略与源模型一致喵。
+		clonedModel.UserRPMLimit = sourceModel.UserRPMLimit
+		// 模型级 RPM 上限同样随克隆复制，管理员后续可按需单独调整喵。
+		clonedModel.ModelRPMLimit = sourceModel.ModelRPMLimit
 		clonedModel.Version = 1
 		clonedModel.CreatedTime = common.GetTimestamp()
 		clonedModel.UpdatedTime = common.GetTimestamp()

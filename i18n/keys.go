@@ -240,6 +240,8 @@ const (
 const (
 	MsgRateLimitReached      = "rate_limit.reached"
 	MsgRateLimitTotalReached = "rate_limit.total_reached"
+	// MsgVirtualModelRateLimitReached 是全局虚拟模型每分钟请求数超限时的提示，模板变量 Max 为被触发的每分钟上限喵。
+	MsgVirtualModelRateLimitReached = "virtual_model.rate_limit_reached"
 )
 
 // Setting related messages
