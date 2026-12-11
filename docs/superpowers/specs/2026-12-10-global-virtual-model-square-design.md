@@ -175,3 +175,12 @@
 - 悬停候选分布接口：`GET /api/pricing/virtual-model-distribution?model=<聚合名>&hours=<1~720>`，按别名或 `virtual/<名字>` 匹配对调用者可见的全局虚拟模型，普通用户按候选脱敏隐藏模型名。
 - 统计表模型名列扩容：SQLite 的 `varchar` 不强制长度故跳过；MySQL 用 `MODIFY COLUMN`、PostgreSQL 用 `ALTER COLUMN TYPE`，均不加非空约束以免历史空值导致迁移失败。
 - 验证范围：本地仅在 SQLite 上验证；MySQL / MariaDB / PostgreSQL 与 ClickHouse 日志库本地无实例，未做实机验证。
+
+## 12. 后续增量（2026-12-11）
+
+- 候选级推理强度：候选新增 `reasoning_effort`，空串表示不覆盖，其余只允许 `minimal` / `low` / `medium` / `high` / `xhigh` / `max` 六档（不含 `none`）。命中候选时覆盖请求里的推理强度；请求明确关闭思考时整段跳过，关闭判定覆盖 OpenAI Chat 标准字段、Qwen 的 `enable_thinking` / `chat_template_kwargs.enable_thinking` / `thinking_budget`、ollama 的 `think`、豆包与智谱的 `thinking.type`、vLLM 的 `thinking_token_budget`，以及 Responses、Claude、Gemini 的关闭表达。优先级为候选设置 > 模型名推理后缀 > 请求字段，渠道 `param_override` 仍在最后执行。用数值预算表达强度的字段按等级换算：Claude、Gemini 走推理层既有渲染；OpenAI 兼容的数值预算按 `max_tokens` 的 5 / 20 / 50 / 80 / 95% 换算，没有 `max_tokens` 时用 1024 / 8192 / 24576 固定表。主路径在 relay 层按 DTO 覆盖，透传渠道与自定义候选在 JSON 级改写，渲染失败时保持原请求且不让请求失败。广场候选信息展示等级；`reasoning_effort` 是可脱敏元素，普通用户被脱敏时返回空串与 `reasoning_effort_masked=true`。控制台候选编辑器提供下拉与预设按钮快速填入。
+- 全局虚拟模型 RPM 限制：新增 `user_rpm_limit`（按虚拟模型 + 调用者计数）与 `model_rpm_limit`（按虚拟模型全局共享计数），0 表示不限，范围 0~1000000，管理员接口对负数归一化为 0、对超上限截断到上限。两者是叠加限制，在站点限流与用户/分组级模型请求限流之后、首个候选激活之前检查；一次请求只计一次，先查模型级再查用户级；固定窗口 60 秒，Redis 键为 `rateLimit:v3:vm-model:<id>` 与 `rateLimit:v3:vm-user:<id>:<用户ID>`，Redis 不可用时走进程内限流器，Redis 报错时返回 500 且不放行；超限返回 429（错误码 `virtual_model_rate_limited`、带 `Retry-After`），不产生候选尝试记录，也不写整体失败日志。广场详情返回两个字段。
+- 日志内部候选显示分组：候选尝试记录新增 `group_name`，仅个人虚拟模型的内部候选写入；日志详情里把 `internal` 徽标换成该分组，全局虚拟模型与旧日志保持原样。
+- 模型广场分组分类（同步上游 Steve3184/new-api 的 `d70c3d8d6` 与 `9ef44c29e`）：新增选项 `console_setting.model_square_group_categories`（分组名到分类名，分类名最长 32 字符，只保留倍率表里仍存在的分组）；`/api/pricing` 按调用者可见分组过滤后返回 `model_square_group_categories`；广场侧栏把未分类分组平铺在前，其余按可折叠的分类标题展示；管理员在分组定价里用独立卡片维护分类，一个分组最多属于一个分类，保存分组倍率时丢弃已删除或改名分组的分类。上游同一提交里捆绑的外观设置重整未移植。
+- 远端合并：happy66dev/main 的 4 个提交（虚拟模型冻结状态与状态探测状态写入改为 UPDATE + INSERT + 回放，修复 PostgreSQL 42702）已合入，三方合并无冲突。
+- 验证范围：同第 11 节，本次仍仅在 SQLite 上验证。
